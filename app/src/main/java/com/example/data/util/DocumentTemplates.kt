@@ -1,5 +1,9 @@
 package com.example.data.util
 
+import com.example.data.model.ChartSeries
+import com.example.data.model.ChartType
+import com.example.data.model.CitationStyle
+import com.example.data.model.CoverStyle
 import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
@@ -34,10 +38,10 @@ object DocumentTemplates {
                 pageSetup = setup,
                 blocks = listOf(
                     p("Your Name", ParagraphKind.HEADING_1, defaultFont),
-                    p("Address Line • Phone • Email", ParagraphKind.SUBTITLE, defaultFont),
+                    p("Address  •  Phone  •  Email", ParagraphKind.SUBTITLE, defaultFont),
                     DocBlock.Divider(style = DividerStyle.SOLID),
                     p("Date: ", ParagraphKind.NORMAL, defaultFont),
-                    p("Recipient Name\nOrganization\nAddress", ParagraphKind.NORMAL, defaultFont),
+                    p("Recipient\nOrganization\nAddress", ParagraphKind.NORMAL, defaultFont),
                     p("Dear Recipient,", ParagraphKind.NORMAL, defaultFont, spaceAfter = 10f),
                     p("", ParagraphKind.NORMAL, defaultFont, spaceAfter = 10f),
                     p("Sincerely,\n\nYour Name", ParagraphKind.NORMAL, defaultFont),
@@ -49,25 +53,15 @@ object DocumentTemplates {
                 pageSetup = setup.copy(showPageNumbers = false),
                 blocks = listOf(
                     p("Full Name", ParagraphKind.TITLE, defaultFont, align = DocAlign.CENTER),
-                    p("City, Country  •  email@example.com  •  +00 000 000 0000", ParagraphKind.SUBTITLE, defaultFont, align = DocAlign.CENTER),
+                    p("City  •  email@example.com  •  +00 000 000 0000", ParagraphKind.SUBTITLE, defaultFont, align = DocAlign.CENTER),
                     DocBlock.Divider(style = DividerStyle.THICK),
                     p("Summary", ParagraphKind.HEADING_2, defaultFont),
-                    p("Brief overview of experience, strengths, and career focus.", ParagraphKind.NORMAL, defaultFont),
+                    p("Key strengths and career focus.", ParagraphKind.NORMAL, defaultFont),
                     p("Experience", ParagraphKind.HEADING_2, defaultFont),
-                    p("Job Title — Company", ParagraphKind.HEADING_3, defaultFont),
-                    p("Key achievement or responsibility", ParagraphKind.NORMAL, defaultFont, listType = ListType.BULLET),
-                    p("Measured result or project delivered", ParagraphKind.NORMAL, defaultFont, listType = ListType.BULLET),
+                    p("Role — Company", ParagraphKind.HEADING_3, defaultFont),
+                    p("Key responsibility", ParagraphKind.NORMAL, defaultFont, listType = ListType.BULLET),
                     p("Education", ParagraphKind.HEADING_2, defaultFont),
-                    p("Degree — Institution (Year)", ParagraphKind.NORMAL, defaultFont),
-                    p("Skills", ParagraphKind.HEADING_2, defaultFont),
-                    DocBlock.Table(
-                        rows = listOf(
-                            listOf(TableCellData("Core", true), TableCellData("Tools", true), TableCellData("Languages", true)),
-                            listOf(TableCellData("Skill 1"), TableCellData("Tool 1"), TableCellData("English")),
-                            listOf(TableCellData("Skill 2"), TableCellData("Tool 2"), TableCellData("Bengali")),
-                        ),
-                        stylePreset = TableStylePreset.MINIMAL,
-                    ),
+                    p("Degree — Institution", ParagraphKind.NORMAL, defaultFont),
                 ),
             )
 
@@ -80,19 +74,14 @@ object DocumentTemplates {
                         rows = listOf(
                             listOf(TableCellData("Date", true), TableCellData("")),
                             listOf(TableCellData("Attendees", true), TableCellData("")),
-                            listOf(TableCellData("Location", true), TableCellData("")),
                         ),
                         hasHeaderRow = false,
                         stylePreset = TableStylePreset.CLASSIC,
                     ),
                     p("Agenda", ParagraphKind.HEADING_2, defaultFont),
                     p("Topic 1", ParagraphKind.NORMAL, defaultFont, listType = ListType.NUMBERED),
-                    p("Topic 2", ParagraphKind.NORMAL, defaultFont, listType = ListType.NUMBERED),
-                    p("Decisions", ParagraphKind.HEADING_2, defaultFont),
-                    p("Summary of agreed decisions", ParagraphKind.NORMAL, defaultFont, listType = ListType.BULLET),
                     p("Action Items", ParagraphKind.HEADING_2, defaultFont),
-                    p("Assign owner and due date", ParagraphKind.NORMAL, defaultFont, listType = ListType.CHECKLIST),
-                    p("Follow-up meeting scheduled", ParagraphKind.NORMAL, defaultFont, listType = ListType.CHECKLIST),
+                    p("Task", ParagraphKind.NORMAL, defaultFont, listType = ListType.CHECKLIST),
                 ),
             )
 
@@ -100,22 +89,18 @@ object DocumentTemplates {
                 title = "Report",
                 pageSetup = setup.copy(headerText = "Report", showPageNumbers = true),
                 blocks = listOf(
-                    p("Report Title", ParagraphKind.TITLE, defaultFont),
-                    p("Subtitle  •  Author  •  Date", ParagraphKind.SUBTITLE, defaultFont),
-                    DocBlock.Divider(style = DividerStyle.SOLID),
-                    p("1. Executive Summary", ParagraphKind.HEADING_1, defaultFont),
-                    p("Concise summary of findings and recommendations.", ParagraphKind.NORMAL, defaultFont),
-                    p("2. Key Findings", ParagraphKind.HEADING_1, defaultFont),
-                    DocBlock.Table(
-                        rows = listOf(
-                            listOf(TableCellData("Metric", true), TableCellData("Current", true), TableCellData("Target", true)),
-                            listOf(TableCellData("Item A"), TableCellData("—"), TableCellData("—")),
-                            listOf(TableCellData("Item B"), TableCellData("—"), TableCellData("—")),
-                        ),
-                        stylePreset = TableStylePreset.BLUE_HEADER,
+                    DocBlock.CoverPage(style = CoverStyle.CORPORATE, title = "Annual Report", subtitle = "Summary", author = "Author"),
+                    DocBlock.PageBreak(),
+                    DocBlock.TableOfContents(),
+                    DocBlock.PageBreak(),
+                    p("1. Overview", ParagraphKind.HEADING_1, defaultFont),
+                    p("Key findings.", ParagraphKind.NORMAL, defaultFont),
+                    DocBlock.Chart(
+                        chartType = ChartType.BAR,
+                        title = "Performance",
+                        labels = listOf("Q1", "Q2", "Q3", "Q4"),
+                        series = listOf(ChartSeries("Actual", listOf(35f, 52f, 48f, 70f), 0xFF2B579A.toInt())),
                     ),
-                    p("3. Conclusion", ParagraphKind.HEADING_1, defaultFont),
-                    p("Next steps and closing notes.", ParagraphKind.NORMAL, defaultFont),
                 ),
             )
 
@@ -126,27 +111,13 @@ object DocumentTemplates {
                     p("INVOICE", ParagraphKind.TITLE, defaultFont),
                     DocBlock.Table(
                         rows = listOf(
-                            listOf(TableCellData("From", true), TableCellData("Bill To", true)),
-                            listOf(TableCellData("Business Name\nAddress"), TableCellData("Client Name\nAddress")),
-                        ),
-                        stylePreset = TableStylePreset.MINIMAL,
-                    ),
-                    DocBlock.Table(
-                        rows = listOf(
-                            listOf(TableCellData("Invoice #", true), TableCellData("Date", true), TableCellData("Due Date", true)),
-                            listOf(TableCellData("001"), TableCellData("—"), TableCellData("—")),
-                        ),
-                        stylePreset = TableStylePreset.CLASSIC,
-                    ),
-                    DocBlock.Table(
-                        rows = listOf(
-                            listOf(TableCellData("Description", true), TableCellData("Qty", true), TableCellData("Rate", true), TableCellData("Amount", true)),
-                            listOf(TableCellData("Service"), TableCellData("1"), TableCellData("0.00"), TableCellData("0.00")),
-                            listOf(TableCellData("Total", true), TableCellData(""), TableCellData(""), TableCellData("0.00", true, DocAlign.RIGHT)),
+                            listOf(TableCellData("Item", true), TableCellData("Qty", true), TableCellData("Amount", true)),
+                            listOf(TableCellData("Service"), TableCellData("1"), TableCellData("100")),
+                            listOf(TableCellData("Total", true), TableCellData(""), TableCellData("=SUM()", true)),
                         ),
                         stylePreset = TableStylePreset.BLUE_HEADER,
                     ),
-                    p("Payment Terms", ParagraphKind.CALLOUT, defaultFont),
+                    DocBlock.CodeBlockQr(payload = "INV-001", isQr = true, caption = "INV-001"),
                 ),
             )
 
@@ -162,8 +133,6 @@ object DocumentTemplates {
                     p("", ParagraphKind.NORMAL, defaultFont, lineSpacing = 1.6f),
                     p("Conclusion", ParagraphKind.HEADING_2, defaultFont),
                     p("", ParagraphKind.NORMAL, defaultFont, lineSpacing = 1.6f),
-                    p("References", ParagraphKind.HEADING_2, defaultFont),
-                    p("1. ", ParagraphKind.NORMAL, defaultFont),
                 ),
             )
 
@@ -175,6 +144,63 @@ object DocumentTemplates {
                     p("Task 1", ParagraphKind.NORMAL, defaultFont, listType = ListType.CHECKLIST),
                     p("Task 2", ParagraphKind.NORMAL, defaultFont, listType = ListType.CHECKLIST),
                     p("Task 3", ParagraphKind.NORMAL, defaultFont, listType = ListType.CHECKLIST),
+                ),
+            )
+
+            TemplateKind.CONTRACT -> WordDocument(
+                title = "Agreement",
+                pageSetup = setup.copy(showPageNumbers = true, showLineNumbers = true),
+                blocks = listOf(
+                    p("SERVICE AGREEMENT", ParagraphKind.TITLE, defaultFont, align = DocAlign.CENTER),
+                    p("1. Scope", ParagraphKind.HEADING_2, defaultFont),
+                    p("Parties agree to the terms listed below.", ParagraphKind.NORMAL, defaultFont),
+                    p("2. Payment Terms", ParagraphKind.HEADING_2, defaultFont),
+                    p("Payment schedule and obligations.", ParagraphKind.NORMAL, defaultFont),
+                    DocBlock.Divider(style = DividerStyle.SOLID),
+                    DocBlock.Table(
+                        rows = listOf(
+                            listOf(TableCellData("Party A", true), TableCellData("Party B", true)),
+                            listOf(TableCellData("Signature:\nDate:"), TableCellData("Signature:\nDate:")),
+                        ),
+                        stylePreset = TableStylePreset.MINIMAL,
+                    ),
+                ),
+            )
+
+            TemplateKind.LESSON_PLAN -> WordDocument(
+                title = "Lesson Plan",
+                pageSetup = setup,
+                blocks = listOf(
+                    p("Lesson Plan", ParagraphKind.TITLE, defaultFont),
+                    DocBlock.Table(
+                        rows = listOf(
+                            listOf(TableCellData("Subject", true), TableCellData("Grade", true), TableCellData("Duration", true)),
+                            listOf(TableCellData(""), TableCellData(""), TableCellData("45 min")),
+                        ),
+                        stylePreset = TableStylePreset.STRIPED,
+                    ),
+                    p("Objectives", ParagraphKind.HEADING_2, defaultFont),
+                    p("Objective 1", ParagraphKind.NORMAL, defaultFont, listType = ListType.BULLET),
+                    p("Activities", ParagraphKind.HEADING_2, defaultFont),
+                    p("Step 1", ParagraphKind.NORMAL, defaultFont, listType = ListType.NUMBERED),
+                ),
+            )
+
+            TemplateKind.RESEARCH_PAPER -> WordDocument(
+                title = "Research Paper",
+                pageSetup = setup.copy(showPageNumbers = true, columns = 1),
+                blocks = listOf(
+                    DocBlock.CoverPage(style = CoverStyle.ACADEMIC, title = "Paper Title", subtitle = "Abstract", author = "Author"),
+                    DocBlock.PageBreak(),
+                    DocBlock.TableOfContents(),
+                    DocBlock.PageBreak(),
+                    p("1. Introduction", ParagraphKind.HEADING_1, defaultFont),
+                    p("", ParagraphKind.NORMAL, defaultFont),
+                    p("2. Methodology", ParagraphKind.HEADING_1, defaultFont),
+                    DocBlock.Equation(formula = "f(x) = ∑ (xᵢ - μ)² / N", label = "(1)"),
+                    p("3. Results", ParagraphKind.HEADING_1, defaultFont),
+                    DocBlock.ListOfFigures(),
+                    DocBlock.Bibliography(style = CitationStyle.APA),
                 ),
             )
         }
@@ -189,16 +215,10 @@ object DocumentTemplates {
         lineSpacing: Float = 1.35f,
         spaceAfter: Float = 6f,
     ): DocBlock.Paragraph = DocBlock.Paragraph(
-        text = text,
-        kind = kind,
-        align = align,
-        listType = listType,
-        lineSpacingMultiplier = lineSpacing,
-        spaceAfterDp = spaceAfter,
+        text = text, kind = kind, align = align, listType = listType,
+        lineSpacingMultiplier = lineSpacing, spaceAfterDp = spaceAfter,
         defaultFontFamily = if (kind == ParagraphKind.CODE) "JetBrains Mono" else font,
         defaultFontSizeSp = kind.defaultSizeSp,
-        spans = if (kind.isBoldDefault && text.isNotEmpty()) {
-            listOf(TextSpanRange(0, text.length, InlineStyle(bold = true)))
-        } else emptyList(),
+        spans = if (kind.isBoldDefault && text.isNotEmpty()) listOf(TextSpanRange(0, text.length, InlineStyle(bold = true))) else emptyList(),
     )
 }

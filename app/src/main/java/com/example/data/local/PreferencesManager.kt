@@ -8,6 +8,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppThemeMode
 import com.example.data.model.EditorViewMode
 import com.example.data.model.PageSizePreset
+import com.example.ui.i18n.AppLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -15,6 +16,7 @@ private val Context.wordDocDataStore by preferencesDataStore(name = "worddoc_pre
 
 data class AppPreferences(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val language: AppLanguage = AppLanguage.EN,
     val defaultFont: String = "Inter",
     val defaultPageSize: PageSizePreset = PageSizePreset.A4,
     val defaultViewMode: EditorViewMode = EditorViewMode.PRINT,
@@ -24,6 +26,7 @@ data class AppPreferences(
 class PreferencesManager(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val LANGUAGE = stringPreferencesKey("language")
         val DEFAULT_FONT = stringPreferencesKey("default_font")
         val DEFAULT_PAGE_SIZE = stringPreferencesKey("default_page_size")
         val DEFAULT_VIEW_MODE = stringPreferencesKey("default_view_mode")
@@ -34,6 +37,8 @@ class PreferencesManager(private val context: Context) {
         AppPreferences(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
                 ?: AppThemeMode.LIGHT,
+            language = prefs[Keys.LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
+                ?: AppLanguage.EN,
             defaultFont = prefs[Keys.DEFAULT_FONT] ?: "Inter",
             defaultPageSize = prefs[Keys.DEFAULT_PAGE_SIZE]?.let { runCatching { PageSizePreset.valueOf(it) }.getOrNull() }
                 ?: PageSizePreset.A4,
@@ -45,6 +50,10 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.wordDocDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.wordDocDataStore.edit { it[Keys.LANGUAGE] = language.name }
     }
 
     suspend fun setDefaultFont(font: String) {

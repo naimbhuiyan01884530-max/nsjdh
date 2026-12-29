@@ -25,12 +25,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.BorderOuter
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FormatAlignCenter
+import androidx.compose.material.icons.outlined.Functions
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -77,17 +87,44 @@ import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.FindMatch
+import com.example.data.model.ImageFilterMode
 import com.example.data.model.ListType
+import com.example.data.model.NumberingStyle
+import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
 import com.example.data.model.TableStylePreset
 import com.example.data.util.ImageHelper
+import com.example.data.util.ScanFilterHelper
+import com.example.data.util.TableFormulaEngine
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.resolveFontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private fun formatListMarker(index: Int, style: NumberingStyle): String = when (style) {
+    NumberingStyle.DECIMAL -> "$index."
+    NumberingStyle.ALPHA -> "${('a' + ((index - 1) % 26))}."
+    NumberingStyle.ROMAN -> romanLower(index) + "."
+    NumberingStyle.OUTLINE -> "1.$index"
+}
+
+private fun romanLower(n: Int): String {
+    val map = listOf(10 to "x", 9 to "ix", 5 to "v", 4 to "iv", 1 to "i")
+    var num = n.coerceAtLeast(1)
+    val sb = StringBuilder()
+    for ((v, s) in map) {
+        while (num >= v) { sb.append(s); num -= v }
+    }
+    return sb.toString()
+}
 
 @Composable
 fun ParagraphBlockItem(
     block: DocBlock.Paragraph,
     numberIndex: Int,
+    lineNumber: Int,
+    showLineNumbers: Boolean,
+    dimmed: Boolean,
     inkColor: Color,
     mutedInkColor: Color,
     zoomScale: Float,
@@ -112,7 +149,6 @@ fun ParagraphBlockItem(
         mutableStateOf(TextFieldValue(annotatedString = annotated, selection = TextRange(block.text.length)))
     }
 
-    // Keep TextFieldValue synced when undo/redo/formatting/replace updates block externally
     LaunchedEffect(annotated, block.text) {
         if (tfv.text != block.text || tfv.annotatedString.spanStyles != annotated.spanStyles) {
             val safeSel = TextRange(
@@ -164,22 +200,39 @@ fun ParagraphBlockItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (dimmed) 0.34f else 1f)
             .padding(
-                start = (block.indentLevel * 18).dp,
+                start = (block.indentLevel * 18 + block.firstLineIndentDp).dp,
+                top = block.spaceBeforeDp.dp,
                 bottom = block.spaceAfterDp.dp,
             )
-            .clip(RoundedCornerShape(if (isQuoteOrCallout || block.kind == ParagraphKind.CODE) 6.dp else 0.dp))
+            .clip(RoundedCornerShape(if (isQuoteOrCallout || block.kind == ParagraphKind.CODE || block.borderStyle == ParagraphBorderStyle.BOX) 6.dp else 0.dp))
             .background(containerBg)
             .let { mod ->
-                if (isQuoteOrCallout) {
-                    mod.padding(start = 0.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
-                } else if (block.kind == ParagraphKind.CODE) {
-                    mod.padding(horizontal = 10.dp, vertical = 8.dp)
-                } else mod
+                when (block.borderStyle) {
+                    ParagraphBorderStyle.BOX -> mod.border(1.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(6.dp)).padding(8.dp)
+                    ParagraphBorderStyle.TOP_BOTTOM -> mod.border(0.8.dp, mutedInkColor.copy(alpha = 0.4f)).padding(vertical = 6.dp, horizontal = 4.dp)
+                    else -> mod
+                }
+            }
+            .let { mod ->
+                if (isQuoteOrCallout) mod.padding(start = 0.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                else if (block.kind == ParagraphKind.CODE) mod.padding(horizontal = 10.dp, vertical = 8.dp)
+                else mod
             },
         verticalAlignment = Alignment.Top,
     ) {
-        if (isQuoteOrCallout) {
+        if (showLineNumbers) {
+            Text(
+                text = lineNumber.toString(),
+                fontSize = 10.sp,
+                color = mutedInkColor.copy(alpha = 0.55f),
+                modifier = Modifier.width(24.dp).padding(top = 3.dp, end = 4.dp),
+                textAlign = TextAlign.End,
+            )
+        }
+
+        if (isQuoteOrCallout || block.borderStyle == ParagraphBorderStyle.LEFT_ACCENT) {
             Box(
                 modifier = Modifier
                     .width(3.dp)
@@ -192,14 +245,14 @@ fun ParagraphBlockItem(
         when (block.listType) {
             ListType.BULLET -> {
                 Text(
-                    text = "•",
+                    text = block.bulletGlyph.glyph,
                     style = textStyle.copy(fontWeight = FontWeight.Bold, color = primary),
-                    modifier = Modifier.padding(end = 8.dp, top = 0.dp),
+                    modifier = Modifier.padding(end = 8.dp),
                 )
             }
             ListType.NUMBERED -> {
                 Text(
-                    text = "$numberIndex.",
+                    text = formatListMarker(numberIndex, block.numberingStyle),
                     style = textStyle.copy(color = primary, fontWeight = FontWeight.Medium),
                     modifier = Modifier.padding(end = 6.dp),
                 )
@@ -224,6 +277,18 @@ fun ParagraphBlockItem(
             ListType.NONE -> Unit
         }
 
+        if (block.dropCap && block.text.isNotEmpty() && block.listType == ListType.NONE) {
+            Text(
+                text = block.text.first().uppercase(),
+                fontFamily = baseFont,
+                fontSize = (baseSize * 2.2f).sp,
+                fontWeight = FontWeight.Bold,
+                color = primary,
+                lineHeight = (baseSize * 2.0f).sp,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+        }
+
         BasicTextField(
             value = tfv,
             onValueChange = { updated ->
@@ -240,14 +305,9 @@ fun ParagraphBlockItem(
                             primary,
                         )
                     )
-                } else {
-                    updated
-                }
-                if (textChanged) {
-                    onTextChange(updated.text, updated.selection)
-                } else {
-                    onFocused(updated.selection)
-                }
+                } else updated
+                if (textChanged) onTextChange(updated.text, updated.selection)
+                else onFocused(updated.selection)
             },
             textStyle = textStyle,
             cursorBrush = SolidColor(primary),
@@ -255,9 +315,7 @@ fun ParagraphBlockItem(
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(focusRequester)
-                .onFocusChanged { fs ->
-                    if (fs.isFocused) onFocused(tfv.selection)
-                }
+                .onFocusChanged { fs -> if (fs.isFocused) onFocused(tfv.selection) }
                 .onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown &&
                         ev.key == Key.Backspace &&
@@ -274,7 +332,7 @@ fun ParagraphBlockItem(
                     if (block.text.isEmpty() && isFirstBlock && block.kind == ParagraphKind.NORMAL) {
                         Text(
                             text = "Type here…",
-                            style = textStyle.copy(color = mutedInkColor.copy(alpha = 0.5f)),
+                            style = textStyle.copy(color = mutedInkColor.copy(alpha = 0.48f)),
                         )
                     }
                     inner()
@@ -293,16 +351,23 @@ fun TableBlockItem(
     onSelect: () -> Unit,
     onCellChange: (row: Int, col: Int, text: String) -> Unit,
     onAddRow: () -> Unit,
+    onDuplicateRow: () -> Unit,
     onAddCol: () -> Unit,
     onRemoveRow: () -> Unit,
     onRemoveCol: () -> Unit,
+    onSortCol: (col: Int, asc: Boolean) -> Unit,
+    onAddAutoSum: () -> Unit,
     onCycleStyle: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val borderColor = MaterialTheme.colorScheme.outline
     val colCount = block.rows.maxOfOrNull { it.size } ?: 1
     val cellWidth = (118f * zoomScale).coerceIn(92f, 175f).dp
+    var focusedCell by remember(block.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var sortAsc by remember(block.id) { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -315,32 +380,28 @@ fun TableBlockItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 4.dp)
+                    .horizontalScroll(rememberScrollState())
                     .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onAddRow) {
-                    Icon(Icons.Outlined.Add, contentDescription = "Add row", modifier = Modifier.size(18.dp))
+                IconButton(onClick = onAddRow) { Icon(Icons.Outlined.Add, "Add row", modifier = Modifier.size(18.dp)) }
+                IconButton(onClick = onRemoveRow) { Icon(Icons.Outlined.Remove, "Remove row", modifier = Modifier.size(18.dp)) }
+                Text("R", style = MaterialTheme.typography.labelSmall, color = inkColor.copy(alpha = 0.7f))
+                IconButton(onClick = onAddCol) { Icon(Icons.Outlined.Add, "Add col", modifier = Modifier.size(18.dp)) }
+                IconButton(onClick = onRemoveCol) { Icon(Icons.Outlined.Remove, "Remove col", modifier = Modifier.size(18.dp)) }
+                Text("C", style = MaterialTheme.typography.labelSmall, color = inkColor.copy(alpha = 0.7f))
+                IconButton(onClick = onDuplicateRow) { Icon(Icons.Outlined.ContentCopy, "Duplicate row", modifier = Modifier.size(17.dp)) }
+                IconButton(onClick = onAddAutoSum) { Icon(Icons.Outlined.Functions, "Auto sum", modifier = Modifier.size(18.dp)) }
+                IconButton(onClick = { onSortCol(focusedCell?.second ?: 0, sortAsc); sortAsc = !sortAsc }) {
+                    Icon(Icons.Outlined.SortByAlpha, "Sort column", modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onRemoveRow) {
-                    Icon(Icons.Outlined.Remove, contentDescription = "Remove row", modifier = Modifier.size(18.dp))
-                }
-                Text("Row", style = MaterialTheme.typography.labelSmall, color = inkColor.copy(alpha = 0.7f))
-                Spacer(Modifier.width(6.dp))
-                IconButton(onClick = onAddCol) {
-                    Icon(Icons.Outlined.Add, contentDescription = "Add column", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onRemoveCol) {
-                    Icon(Icons.Outlined.Remove, contentDescription = "Remove column", modifier = Modifier.size(18.dp))
-                }
-                Text("Col", style = MaterialTheme.typography.labelSmall, color = inkColor.copy(alpha = 0.7f))
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onCycleStyle) {
-                    Icon(Icons.Outlined.Palette, contentDescription = "Table style", modifier = Modifier.size(18.dp))
-                }
+                IconButton(onClick = onCycleStyle) { Icon(Icons.Outlined.Palette, "Style", modifier = Modifier.size(18.dp)) }
+                IconButton(onClick = onMoveUp) { Icon(Icons.Outlined.ArrowUpward, "Move up", modifier = Modifier.size(16.dp)) }
+                IconButton(onClick = onMoveDown) { Icon(Icons.Outlined.ArrowDownward, "Move down", modifier = Modifier.size(16.dp)) }
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete table", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.DeleteOutline, "Delete table", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -354,23 +415,30 @@ fun TableBlockItem(
         ) {
             block.rows.forEachIndexed { rIdx, row ->
                 val isHdr = block.hasHeaderRow && rIdx == 0
+                val isDarkHdr = isHdr && (block.stylePreset == TableStylePreset.BLUE_HEADER || block.stylePreset == TableStylePreset.DARK_SLATE)
                 val rowBg = when {
                     isHdr && block.stylePreset == TableStylePreset.BLUE_HEADER -> primary
+                    isHdr && block.stylePreset == TableStylePreset.DARK_SLATE -> Color(0xFF283242)
                     block.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1 -> primary.copy(alpha = 0.06f)
                     isHdr && block.stylePreset == TableStylePreset.CLASSIC -> primary.copy(alpha = 0.1f)
                     else -> Color.Transparent
                 }
-                val cellTextColor = if (isHdr && block.stylePreset == TableStylePreset.BLUE_HEADER) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else inkColor
+                val cellTextColor = if (isDarkHdr) Color.White else inkColor
 
                 Row(modifier = Modifier.background(rowBg)) {
                     for (cIdx in 0 until colCount) {
                         val cell = row.getOrNull(cIdx) ?: continue
                         val showVertBorder = block.stylePreset != TableStylePreset.MINIMAL
+                        val cellBg = cell.bgColorArgb?.let { Color(it) } ?: Color.Transparent
+                        val isCellFocused = focusedCell == (rIdx to cIdx)
+                        val displayText = if (!isCellFocused && cell.text.trim().startsWith("=")) {
+                            TableFormulaEngine.evaluateCell(block, rIdx, cIdx)
+                        } else cell.text
+
                         Box(
                             modifier = Modifier
                                 .width(cellWidth)
+                                .background(cellBg)
                                 .let {
                                     if (showVertBorder) it.border(0.5.dp, borderColor.copy(alpha = 0.7f))
                                     else it.padding(bottom = 0.5.dp)
@@ -378,17 +446,24 @@ fun TableBlockItem(
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                         ) {
                             BasicTextField(
-                                value = cell.text,
+                                value = displayText,
                                 onValueChange = { onCellChange(rIdx, cIdx, it) },
                                 textStyle = TextStyle(
                                     fontSize = (12.5f * zoomScale).sp,
-                                    color = cellTextColor,
-                                    fontWeight = if (cell.bold || isHdr) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (!isCellFocused && cell.text.trim().startsWith("=")) primary else cellTextColor,
+                                    fontWeight = if (cell.bold || isHdr || cell.text.trim().startsWith("=")) FontWeight.SemiBold else FontWeight.Normal,
                                 ),
                                 cursorBrush = SolidColor(cellTextColor),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onFocusChanged { if (it.isFocused) onSelect() },
+                                    .onFocusChanged { fs ->
+                                        if (fs.isFocused) {
+                                            focusedCell = rIdx to cIdx
+                                            onSelect()
+                                        } else if (focusedCell == (rIdx to cIdx)) {
+                                            focusedCell = null
+                                        }
+                                    },
                             )
                         }
                     }
@@ -407,12 +482,24 @@ fun ImageBlockItem(
     onWidthChange: (Float) -> Unit,
     onCaptionChange: (String) -> Unit,
     onAlignChange: (DocAlign) -> Unit,
+    onFilterChange: (ImageFilterMode) -> Unit,
+    onRotate90: () -> Unit,
+    onToggleBorder: () -> Unit,
+    onFloatAsOverlay: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(block.fileName) { mutableStateOf<Bitmap?>(null) }
+    var rawBitmap by remember(block.fileName) { mutableStateOf<Bitmap?>(null) }
+    var displayBitmap by remember(block.fileName, block.filterMode, block.rotationDeg) { mutableStateOf<Bitmap?>(null) }
+
     LaunchedEffect(block.fileName) {
-        bitmap = ImageHelper.loadBitmap(context, block.fileName, 1080)
+        rawBitmap = ImageHelper.loadBitmap(context, block.fileName, 1080)
+    }
+    LaunchedEffect(rawBitmap, block.filterMode, block.rotationDeg) {
+        val r = rawBitmap ?: return@LaunchedEffect
+        displayBitmap = withContext(Dispatchers.Default) {
+            ScanFilterHelper.applyFilterAndRotation(r, block.filterMode, block.rotationDeg)
+        }
     }
 
     val align = when (block.align) {
@@ -428,7 +515,7 @@ fun ImageBlockItem(
             .clickable(onClick = onSelect),
         horizontalAlignment = align,
     ) {
-        val bmp = bitmap
+        val bmp = displayBitmap ?: rawBitmap
         if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),
@@ -438,8 +525,11 @@ fun ImageBlockItem(
                     .fillMaxWidth(block.widthFraction.coerceIn(0.25f, 1.0f))
                     .clip(RoundedCornerShape(6.dp))
                     .let {
-                        if (isActive) it.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                        else it
+                        when {
+                            isActive -> it.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                            block.hasBorder -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            else -> it
+                        }
                     },
             )
         } else {
@@ -457,32 +547,29 @@ fun ImageBlockItem(
         if (isActive) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onAlignChange(DocAlign.LEFT) }) {
-                            Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, contentDescription = "Align left", modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = { onAlignChange(DocAlign.CENTER) }) {
-                            Icon(Icons.Outlined.FormatAlignCenter, contentDescription = "Align center", modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = { onAlignChange(DocAlign.RIGHT) }) {
-                            Icon(Icons.AutoMirrored.Outlined.FormatAlignRight, contentDescription = "Align right", modifier = Modifier.size(18.dp))
-                        }
-                        Slider(
-                            value = block.widthFraction,
-                            onValueChange = onWidthChange,
-                            valueRange = 0.3f..1.0f,
-                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                        )
-                        IconButton(onClick = onDelete) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete image", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        IconButton(onClick = { onAlignChange(DocAlign.LEFT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, "Left", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = { onAlignChange(DocAlign.CENTER) }) { Icon(Icons.Outlined.FormatAlignCenter, "Center", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = { onAlignChange(DocAlign.RIGHT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignRight, "Right", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = onRotate90) { Icon(Icons.Outlined.RotateRight, "Rotate", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = onToggleBorder) { Icon(Icons.Outlined.BorderOuter, "Border", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = onFloatAsOverlay) { Icon(Icons.Outlined.OpenInFull, "Float overlay", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = onDelete) { Icon(Icons.Outlined.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        ImageFilterMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = block.filterMode == mode,
+                                onClick = { onFilterChange(mode) },
+                                label = { Text(mode.label, fontSize = 11.sp) },
+                            )
                         }
                     }
+                    Slider(value = block.widthFraction, onValueChange = onWidthChange, valueRange = 0.25f..1.0f)
                     BasicTextField(
                         value = block.caption,
                         onValueChange = onCaptionChange,
@@ -517,21 +604,12 @@ fun DividerBlockItem(
     onDelete: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onSelect)
-            .padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (block.style == DividerStyle.DASHED) {
             Canvas(modifier = Modifier.weight(1f).height(2.dp)) {
-                drawLine(
-                    color = mutedInkColor.copy(alpha = 0.6f),
-                    start = Offset(0f, size.height / 2f),
-                    end = Offset(size.width, size.height / 2f),
-                    strokeWidth = 2.5f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
-                )
+                drawLine(mutedInkColor.copy(alpha = 0.6f), Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), 2.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f))
             }
         } else {
             HorizontalDivider(
@@ -542,7 +620,7 @@ fun DividerBlockItem(
         }
         if (isActive) {
             IconButton(onClick = onDelete) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete divider", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.DeleteOutline, "Delete divider", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -556,39 +634,19 @@ fun PageBreakBlockItem(
     onDelete: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onSelect)
-            .padding(vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(modifier = Modifier.weight(1f).height(1.dp)) {
-            drawLine(
-                color = mutedInkColor.copy(alpha = 0.5f),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, 0f),
-                strokeWidth = 2f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
-            )
+            drawLine(mutedInkColor.copy(alpha = 0.5f), Offset(0f, 0f), Offset(size.width, 0f), 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f))
         }
-        Text(
-            text = "PAGE BREAK",
-            style = MaterialTheme.typography.labelSmall,
-            color = mutedInkColor,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        )
+        Text("PAGE BREAK", style = MaterialTheme.typography.labelSmall, color = mutedInkColor, modifier = Modifier.padding(horizontal = 8.dp))
         Canvas(modifier = Modifier.weight(1f).height(1.dp)) {
-            drawLine(
-                color = mutedInkColor.copy(alpha = 0.5f),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, 0f),
-                strokeWidth = 2f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
-            )
+            drawLine(mutedInkColor.copy(alpha = 0.5f), Offset(0f, 0f), Offset(size.width, 0f), 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f))
         }
         if (isActive) {
             IconButton(onClick = onDelete) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete page break", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.DeleteOutline, "Delete page break", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
             }
         }
     }

@@ -32,6 +32,14 @@ object TextFormatsEngine {
                 is DocBlock.Divider -> appendLine("────────────────────────────────")
                 is DocBlock.PageBreak -> appendLine("\n--- PAGE BREAK ---\n")
                 is DocBlock.Image -> if (block.caption.isNotBlank()) appendLine("[Image: ${block.caption}]")
+                is DocBlock.CoverPage -> appendLine("${block.title}\n${block.subtitle}\n${block.author} ${block.dateText}\n")
+                is DocBlock.Equation -> appendLine("${block.formula} ${block.label}".trim())
+                is DocBlock.Chart -> appendLine("[Chart: ${block.title}] ${block.labels.joinToString(", ")}")
+                is DocBlock.Diagram -> appendLine("[Diagram: ${block.title}] ${block.nodes.joinToString(" -> ")}")
+                is DocBlock.CodeBlockQr -> appendLine("[${if (block.isQr) "QR" else "Barcode"}: ${block.payload}]")
+                is DocBlock.TableOfContents -> appendLine(block.title)
+                is DocBlock.ListOfFigures -> appendLine(block.title)
+                is DocBlock.Bibliography -> appendLine(block.title)
             }
         }
     }.trimEnd()
@@ -63,6 +71,14 @@ object TextFormatsEngine {
                 is DocBlock.Divider -> appendLine("---\n")
                 is DocBlock.PageBreak -> appendLine("<div style=\"page-break-after:always\"></div>\n")
                 is DocBlock.Image -> appendLine("![${block.caption}](${block.fileName})\n")
+                is DocBlock.CoverPage -> appendLine("# ${block.title}\n\n*${block.subtitle}*\n\n${block.author} — ${block.dateText}\n")
+                is DocBlock.Equation -> appendLine("$$\n${block.formula}\n$$\n")
+                is DocBlock.Chart -> appendLine("> **Chart: ${block.title}** — ${block.labels.joinToString(", ")}\n")
+                is DocBlock.Diagram -> appendLine("> **${block.diagramType.label}: ${block.title}** — ${block.nodes.joinToString(" → ")}\n")
+                is DocBlock.CodeBlockQr -> appendLine("`${block.payload}`\n")
+                is DocBlock.TableOfContents -> appendLine("## ${block.title}\n")
+                is DocBlock.ListOfFigures -> appendLine("## ${block.title}\n")
+                is DocBlock.Bibliography -> appendLine("## ${block.title} (${block.style.label})\n")
             }
         }
     }.trimEnd()
@@ -108,6 +124,14 @@ object TextFormatsEngine {
                 is DocBlock.Divider -> appendLine("<hr/>")
                 is DocBlock.PageBreak -> appendLine("""<div class="pb"></div>""")
                 is DocBlock.Image -> if (block.caption.isNotBlank()) appendLine("<p><em>${esc(block.caption)}</em></p>")
+                is DocBlock.CoverPage -> appendLine("""<section style="text-align:center;padding:48px 16px"><h1>${esc(block.title)}</h1><p>${esc(block.subtitle)}</p><p><strong>${esc(block.author)}</strong><br/>${esc(block.dateText)}</p></section>""")
+                is DocBlock.Equation -> appendLine("""<p style="text-align:center;font-family:serif;font-size:1.2em">${esc(block.formula)} ${esc(block.label)}</p>""")
+                is DocBlock.Chart -> appendLine("""<blockquote><strong>Chart: ${esc(block.title)}</strong> (${esc(block.labels.joinToString(", "))})</blockquote>""")
+                is DocBlock.Diagram -> appendLine("""<blockquote><strong>${esc(block.title)}:</strong> ${esc(block.nodes.joinToString(" → "))}</blockquote>""")
+                is DocBlock.CodeBlockQr -> appendLine("""<p><code>${esc(block.payload)}</code></p>""")
+                is DocBlock.TableOfContents -> appendLine("<h2>${esc(block.title)}</h2>")
+                is DocBlock.ListOfFigures -> appendLine("<h2>${esc(block.title)}</h2>")
+                is DocBlock.Bibliography -> appendLine("<h2>${esc(block.title)} (${block.style.label})</h2>")
             }
         }
         appendLine("</body></html>")

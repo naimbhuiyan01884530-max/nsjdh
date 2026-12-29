@@ -15,21 +15,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -50,6 +56,8 @@ import com.example.data.model.AppThemeMode
 import com.example.data.model.EditorViewMode
 import com.example.data.model.PageSizePreset
 import com.example.data.model.TemplateKind
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalUiStrings
 import com.example.ui.theme.AvailableDocFonts
 import com.example.ui.theme.resolveFontFamily
 
@@ -58,11 +66,12 @@ fun TemplatesDialog(
     onSelect: (TemplateKind) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val s = LocalUiStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Document") },
+        title = { Text(s.newDoc) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TemplateKind.entries.chunked(2).forEach { pair ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pair.forEach { kind ->
@@ -75,6 +84,9 @@ fun TemplatesDialog(
                                 TemplateKind.INVOICE -> Icons.Outlined.ReceiptLong
                                 TemplateKind.ESSAY -> Icons.Outlined.School
                                 TemplateKind.CHECKLIST -> Icons.Outlined.CheckBox
+                                TemplateKind.CONTRACT -> Icons.Outlined.Gavel
+                                TemplateKind.LESSON_PLAN -> Icons.Outlined.MenuBook
+                                TemplateKind.RESEARCH_PAPER -> Icons.Outlined.Science
                             }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -82,39 +94,29 @@ fun TemplatesDialog(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        onSelect(kind)
-                                        onDismiss()
-                                    },
+                                    .clickable { onSelect(kind); onDismiss() },
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = kind.title,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                                        Icon(icon, kind.title, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(19.dp))
                                     }
                                     Text(kind.title, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(s.close) } },
     )
 }
 
@@ -125,25 +127,14 @@ fun RenameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val s = LocalUiStrings.current
     var value by remember { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            Button(
-                enabled = value.isNotBlank(),
-                onClick = { onConfirm(value.trim()); onDismiss() },
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        text = { OutlinedTextField(value = value, onValueChange = { value = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+        confirmButton = { Button(enabled = value.isNotBlank(), onClick = { onConfirm(value.trim()); onDismiss() }) { Text(s.save) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.cancel) } },
     )
 }
 
@@ -154,18 +145,16 @@ fun MoveToFolderDialog(
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val s = LocalUiStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Move to Folder") },
+        title = { Text(s.move) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                         .background(if (currentFolderId == null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                        .clickable { onSelect(null); onDismiss() }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                        .clickable { onSelect(null); onDismiss() }.padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp))
@@ -174,12 +163,9 @@ fun MoveToFolderDialog(
                 }
                 folders.forEach { folder ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                             .background(if (currentFolderId == folder.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .clickable { onSelect(folder.id); onDismiss() }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .clickable { onSelect(folder.id); onDismiss() }.padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
@@ -189,7 +175,7 @@ fun MoveToFolderDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(s.close) } },
     )
 }
 
@@ -197,72 +183,68 @@ fun MoveToFolderDialog(
 fun SettingsDialog(
     prefs: AppPreferences,
     onThemeChange: (AppThemeMode) -> Unit,
+    onLanguageChange: (AppLanguage) -> Unit,
     onFontChange: (String) -> Unit,
     onPageSizeChange: (PageSizePreset) -> Unit,
     onViewModeChange: (EditorViewMode) -> Unit,
     onAutoSaveChange: (Boolean) -> Unit,
+    onBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val s = LocalUiStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Settings") },
+        title = { Text(s.settings) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(s.language, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppLanguage.entries.forEach { lang ->
+                        FilterChip(selected = prefs.language == lang, onClick = { onLanguageChange(lang) }, label = { Text(lang.label) })
+                    }
+                }
+
+                Text(s.theme, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = prefs.themeMode == mode,
-                            onClick = { onThemeChange(mode) },
-                            label = { Text(mode.label) },
-                        )
+                        FilterChip(selected = prefs.themeMode == mode, onClick = { onThemeChange(mode) }, label = { Text(mode.label) })
                     }
                 }
 
-                Text("Default Font", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(s.font, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AvailableDocFonts.forEach { font ->
-                        FilterChip(
-                            selected = prefs.defaultFont == font,
-                            onClick = { onFontChange(font) },
-                            label = { Text(font, fontFamily = resolveFontFamily(font)) },
-                        )
+                        FilterChip(selected = prefs.defaultFont == font, onClick = { onFontChange(font) }, label = { Text(font, fontFamily = resolveFontFamily(font)) })
                     }
                 }
 
-                Text("Page Size", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PageSizePreset.entries.forEach { s ->
-                        FilterChip(
-                            selected = prefs.defaultPageSize == s,
-                            onClick = { onPageSizeChange(s) },
-                            label = { Text(s.label) },
-                        )
+                Text(s.pageSize, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PageSizePreset.entries.forEach { sz ->
+                        FilterChip(selected = prefs.defaultPageSize == sz, onClick = { onPageSizeChange(sz) }, label = { Text(sz.label) })
                     }
                 }
 
-                Text("Default View", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(s.layoutMode, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(EditorViewMode.PRINT, EditorViewMode.MOBILE).forEach { m ->
-                        FilterChip(
-                            selected = prefs.defaultViewMode == m,
-                            onClick = { onViewModeChange(m) },
-                            label = { Text(m.label) },
-                        )
+                        FilterChip(selected = prefs.defaultViewMode == m, onClick = { onViewModeChange(m) }, label = { Text(m.label) })
                     }
                 }
 
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Auto-Save", style = MaterialTheme.typography.bodyMedium)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(s.autoSave, style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = prefs.autoSaveEnabled, onCheckedChange = onAutoSaveChange)
+                }
+
+                HorizontalDivider()
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onDismiss(); onBackup() }, modifier = Modifier.weight(1f)) { Text(s.backup) }
+                    OutlinedButton(onClick = { onDismiss(); onRestoreBackup() }, modifier = Modifier.weight(1f)) { Text(s.restoreBackup) }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(s.done) } },
     )
 }

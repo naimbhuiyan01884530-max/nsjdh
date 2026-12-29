@@ -241,6 +241,39 @@ object DocxEngine {
                 is DocBlock.PageBreak -> {
                     append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>""")
                 }
+                is DocBlock.CoverPage -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.title, kind = ParagraphKind.TITLE, align = DocAlign.CENTER))
+                    if (block.subtitle.isNotBlank()) appendParagraphXml(this, DocBlock.Paragraph(text = block.subtitle, kind = ParagraphKind.SUBTITLE, align = DocAlign.CENTER))
+                    if (block.author.isNotBlank()) appendParagraphXml(this, DocBlock.Paragraph(text = block.author, align = DocAlign.CENTER))
+                    if (block.dateText.isNotBlank()) appendParagraphXml(this, DocBlock.Paragraph(text = block.dateText, align = DocAlign.CENTER))
+                }
+                is DocBlock.Equation -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.formula + if (block.label.isNotBlank()) "   ${block.label}" else "", align = DocAlign.CENTER))
+                }
+                is DocBlock.Chart -> {
+                    val vals = block.series.firstOrNull()?.values ?: emptyList()
+                    val summary = block.labels.zip(vals).joinToString(", ") { "${it.first}: ${it.second}" }
+                    appendParagraphXml(this, DocBlock.Paragraph(text = "[Chart: ${block.title}] $summary", kind = ParagraphKind.CALLOUT))
+                }
+                is DocBlock.Diagram -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = "[${block.diagramType.label}: ${block.title}] ${block.nodes.joinToString(" → ")}", kind = ParagraphKind.CALLOUT))
+                }
+                is DocBlock.CodeBlockQr -> {
+                    val tag = if (block.isQr) "QR" else "Barcode"
+                    appendParagraphXml(this, DocBlock.Paragraph(text = "[$tag] ${block.payload}" + if (block.caption.isNotBlank()) " — ${block.caption}" else ""))
+                }
+                is DocBlock.TableOfContents -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.title, kind = ParagraphKind.HEADING_2))
+                    doc.blocks.filterIsInstance<DocBlock.Paragraph>()
+                        .filter { it.text.isNotBlank() && it.kind in setOf(ParagraphKind.TITLE, ParagraphKind.HEADING_1, ParagraphKind.HEADING_2, ParagraphKind.HEADING_3) }
+                        .forEach { appendParagraphXml(this, DocBlock.Paragraph(text = "• ${it.text}")) }
+                }
+                is DocBlock.ListOfFigures -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.title, kind = ParagraphKind.HEADING_2))
+                }
+                is DocBlock.Bibliography -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = "${block.title} (${block.style.label})", kind = ParagraphKind.HEADING_2))
+                }
             }
         }
 

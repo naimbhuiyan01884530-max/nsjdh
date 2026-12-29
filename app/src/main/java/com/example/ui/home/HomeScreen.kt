@@ -1,6 +1,7 @@
 package com.example.ui.home
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -38,7 +39,10 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -54,9 +58,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +83,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.DocumentEntity
 import com.example.data.local.ExportFormat
 import com.example.data.model.SortMode
+import com.example.ui.editor.PdfImportChoiceDialog
+import com.example.ui.editor.PinLockDialog
+import com.example.ui.i18n.LocalUiStrings
 import com.example.ui.theme.LocalWordDocColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -89,6 +99,8 @@ fun HomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val extraColors = LocalWordDocColors.current
+    val s = LocalUiStrings.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var showTemplates by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -97,87 +109,84 @@ fun HomeScreen(
     var renameTarget by remember { mutableStateOf<DocumentEntity?>(null) }
     var moveTarget by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingExportDoc by remember { mutableStateOf<Pair<String, ExportFormat>?>(null) }
+    var pendingPdfChoice by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var pinGateDoc by remember { mutableStateOf<DocumentEntity?>(null) }
+    var pinError by remember { mutableStateOf<String?>(null) }
 
-    // Zero-permission SAF OpenDocument launcher for .docx / .txt / .md / .html
-    val openLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.importFromUri(uri, onOpenDocument)
+            if (viewModel.isPdfUri(context, uri)) {
+                pendingPdfChoice = uri to viewModel.resolveDisplayName(uri)
+            } else {
+                viewModel.importFromUri(uri, onOpenDocument)
+            }
         }
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
-    ) { uri ->
+    val mergePdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.size >= 2) viewModel.mergePdfs(uris, onOpenDocument)
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) viewModel.exportFullBackup(context, uri)
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.restoreFullBackup(context, uri)
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val pair = pendingExportDoc
-        if (uri != null && pair != null) {
-            viewModel.exportDocument(pair.first, pair.second, uri)
-        }
+        if (uri != null && pair != null) viewModel.exportDocument(pair.first, pair.second, uri)
         pendingExportDoc = null
+    }
+
+    LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearStatusMessage()
+        }
     }
 
     Scaffold(
         containerColor = extraColors.deskBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showTemplates = true },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .testTag("new_document_fab"),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = "New document")
-            }
+                modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars).testTag("new_document_fab"),
+            ) { Icon(Icons.Outlined.Add, s.newDoc) }
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            // Clean Header
-            Surface(
-                color = extraColors.chromeSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars),
-            ) {
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)) {
                 Column(modifier = Modifier.padding(bottom = 8.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(58.dp)
-                            .padding(start = 16.dp, end = 6.dp),
+                        modifier = Modifier.fillMaxWidth().height(58.dp).padding(start = 16.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary),
                             contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "W",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                            )
-                        }
+                        ) { Text("W", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp) }
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "WordDoc",
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Text("WordDoc", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = { mergePdfLauncher.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier.testTag("merge_pdf_button"),
+                        ) { Icon(Icons.Outlined.MergeType, s.mergePdf) }
                         IconButton(
                             onClick = {
                                 openLauncher.launch(
                                     arrayOf(
                                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                        "application/pdf",
+                                        "application/rtf",
+                                        "text/rtf",
+                                        "text/csv",
                                         "text/plain",
                                         "text/markdown",
                                         "text/html",
@@ -186,123 +195,79 @@ fun HomeScreen(
                                 )
                             },
                             modifier = Modifier.testTag("open_storage_button"),
-                        ) {
-                            Icon(Icons.Outlined.FolderOpen, contentDescription = "Open file")
-                        }
+                        ) { Icon(Icons.Outlined.FolderOpen, s.openFile) }
                         Box {
-                            IconButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.Outlined.Sort, contentDescription = "Sort")
-                            }
+                            IconButton(onClick = { showSortMenu = true }) { Icon(Icons.Outlined.Sort, s.sort) }
                             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                 SortMode.entries.forEach { mode ->
                                     DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = mode.label,
-                                                fontWeight = if (state.sortMode == mode) FontWeight.SemiBold else FontWeight.Normal,
-                                            )
-                                        },
+                                        text = { Text(mode.label, fontWeight = if (state.sortMode == mode) FontWeight.SemiBold else FontWeight.Normal) },
                                         onClick = { viewModel.setSort(mode); showSortMenu = false },
                                     )
                                 }
                             }
                         }
                         IconButton(onClick = { showSettings = true }, modifier = Modifier.testTag("settings_button")) {
-                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                            Icon(Icons.Outlined.Settings, s.settings)
                         }
                     }
 
-                    // Search Bar
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(44.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(44.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Outlined.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp),
-                            )
+                        Row(modifier = Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(8.dp))
                             BasicTextField(
                                 value = state.searchQuery,
                                 onValueChange = viewModel::setSearch,
                                 singleLine = true,
-                                textStyle = TextStyle(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 14.sp,
-                                ),
+                                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("search_documents_input"),
+                                modifier = Modifier.weight(1f).testTag("search_documents_input"),
                                 decorationBox = { inner ->
-                                    if (state.searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 14.sp,
-                                        )
-                                    }
+                                    if (state.searchQuery.isEmpty()) Text(s.search, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                                     inner()
                                 },
                             )
                             if (state.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.setSearch("") }) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(17.dp))
-                                }
+                                IconButton(onClick = { viewModel.setSearch("") }) { Icon(Icons.Outlined.Close, s.clear, modifier = Modifier.size(17.dp)) }
                             }
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Home Tabs
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HomeTab.entries.forEach { tab ->
+                            val lbl = when (tab) { HomeTab.RECENT -> s.recent; HomeTab.PINNED -> s.pinned; HomeTab.FOLDERS -> s.folders }
                             FilterChip(
                                 selected = state.tab == tab,
                                 onClick = { viewModel.setTab(tab) },
-                                label = { Text(tab.label) },
+                                label = { Text(lbl) },
                                 modifier = Modifier.testTag("home_tab_${tab.name.lowercase()}"),
                             )
                         }
                         if (state.tab == HomeTab.FOLDERS) {
                             Spacer(Modifier.weight(1f))
                             IconButton(onClick = { showNewFolder = true }) {
-                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New folder", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Outlined.CreateNewFolder, s.newFolder, tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
 
-                    // Folder chips row
                     if (state.tab == HomeTab.FOLDERS && state.folders.isNotEmpty()) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            FilterChip(
-                                selected = state.selectedFolderId == null,
-                                onClick = { viewModel.selectFolder(null) },
-                                label = { Text("All") },
-                            )
+                            FilterChip(selected = state.selectedFolderId == null, onClick = { viewModel.selectFolder(null) }, label = { Text(s.all) })
                             state.folders.forEach { folder ->
                                 FilterChip(
                                     selected = state.selectedFolderId == folder.id,
@@ -318,53 +283,30 @@ fun HomeScreen(
 
             HorizontalDivider(thickness = 0.75.dp, color = extraColors.subtleDivider)
 
-            // Document List
             if (state.documents.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.size(56.dp),
-                    )
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Description, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), modifier = Modifier.size(56.dp))
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
-                        top = 12.dp,
-                        bottom = 96.dp,
-                    ),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
                     items(state.documents, key = { it.id }) { doc ->
                         DocumentCard(
                             entity = doc,
-                            onClick = { onOpenDocument(doc.id) },
+                            onClick = {
+                                if (doc.isLocked) { pinError = null; pinGateDoc = doc }
+                                else onOpenDocument(doc.id)
+                            },
                             onTogglePin = { viewModel.togglePinned(doc) },
                             onRename = { renameTarget = doc },
                             onDuplicate = { viewModel.duplicateDocument(doc.id) },
                             onMove = { moveTarget = doc },
-                            onExportDocx = {
-                                pendingExportDoc = doc.id to ExportFormat.DOCX
-                                exportLauncher.launch("${doc.title}.docx")
-                            },
-                            onExportPdf = {
-                                pendingExportDoc = doc.id to ExportFormat.PDF
-                                exportLauncher.launch("${doc.title}.pdf")
-                            },
-                            onShareDocx = {
-                                viewModel.shareDocument(doc.id, ExportFormat.DOCX) { intent ->
-                                    context.startActivity(Intent.createChooser(intent, null))
-                                }
-                            },
+                            onExportDocx = { pendingExportDoc = doc.id to ExportFormat.DOCX; exportLauncher.launch("${doc.title}.docx") },
+                            onExportPdf = { pendingExportDoc = doc.id to ExportFormat.PDF; exportLauncher.launch("${doc.title}.pdf") },
+                            onShareDocx = { viewModel.shareDocument(doc.id, ExportFormat.DOCX) { intent -> context.startActivity(Intent.createChooser(intent, null)) } },
                             onDelete = { viewModel.deleteDocument(doc.id) },
                         )
                     }
@@ -373,45 +315,41 @@ fun HomeScreen(
         }
     }
 
-    if (showTemplates) {
-        TemplatesDialog(
-            onSelect = { kind -> viewModel.createFromTemplate(kind, onOpenDocument) },
-            onDismiss = { showTemplates = false },
+    if (showTemplates) TemplatesDialog({ kind -> viewModel.createFromTemplate(kind, onOpenDocument) }) { showTemplates = false }
+    if (showSettings) SettingsDialog(
+        prefs = state.preferences,
+        onThemeChange = viewModel::setThemeMode,
+        onLanguageChange = viewModel::setLanguage,
+        onFontChange = viewModel::setDefaultFont,
+        onPageSizeChange = viewModel::setDefaultPageSize,
+        onViewModeChange = viewModel::setDefaultViewMode,
+        onAutoSaveChange = viewModel::setAutoSave,
+        onBackup = { backupExportLauncher.launch("WordDoc_Backup.wdocbak") },
+        onRestoreBackup = { backupImportLauncher.launch(arrayOf("*/*")) },
+        onDismiss = { showSettings = false },
+    )
+    if (showNewFolder) RenameDialog("", s.newFolder, viewModel::createFolder) { showNewFolder = false }
+    renameTarget?.let { target -> RenameDialog(target.title, s.rename, { viewModel.renameDocument(target.id, it) }) { renameTarget = null } }
+    moveTarget?.let { target -> MoveToFolderDialog(state.folders, target.folderId, { viewModel.moveToFolder(target.id, it) }) { moveTarget = null } }
+    pendingPdfChoice?.let { (uri, name) ->
+        PdfImportChoiceDialog(
+            fileName = name,
+            onAnnotate = { viewModel.importPdfAnnotate(uri, name, onOpenDocument) },
+            onExtractText = { viewModel.importPdfExtract(uri, name, onOpenDocument) },
+            onDismiss = { pendingPdfChoice = null },
         )
     }
-    if (showSettings) {
-        SettingsDialog(
-            prefs = state.preferences,
-            onThemeChange = viewModel::setThemeMode,
-            onFontChange = viewModel::setDefaultFont,
-            onPageSizeChange = viewModel::setDefaultPageSize,
-            onViewModeChange = viewModel::setDefaultViewMode,
-            onAutoSaveChange = viewModel::setAutoSave,
-            onDismiss = { showSettings = false },
-        )
-    }
-    if (showNewFolder) {
-        RenameDialog(
-            initialName = "",
-            title = "New Folder",
-            onConfirm = viewModel::createFolder,
-            onDismiss = { showNewFolder = false },
-        )
-    }
-    renameTarget?.let { target ->
-        RenameDialog(
-            initialName = target.title,
-            title = "Rename",
-            onConfirm = { newName -> viewModel.renameDocument(target.id, newName) },
-            onDismiss = { renameTarget = null },
-        )
-    }
-    moveTarget?.let { target ->
-        MoveToFolderDialog(
-            folders = state.folders,
-            currentFolderId = target.folderId,
-            onSelect = { fId -> viewModel.moveToFolder(target.id, fId) },
-            onDismiss = { moveTarget = null },
+    pinGateDoc?.let { doc ->
+        PinLockDialog(
+            title = s.unlock,
+            errorText = pinError,
+            onSubmit = { pin ->
+                viewModel.verifyPinAndOpen(doc.id, pin) { ok ->
+                    if (ok) { pinGateDoc = null; onOpenDocument(doc.id) }
+                    else pinError = "Wrong PIN"
+                }
+            },
+            onDismiss = { pinGateDoc = null; pinError = null },
         )
     }
 }
@@ -429,92 +367,58 @@ private fun DocumentCard(
     onShareDocx: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val s = LocalUiStrings.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val dateStr = remember(entity.updatedAt) {
-        SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(entity.updatedAt))
-    }
+    val dateStr = remember(entity.updatedAt) { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(entity.updatedAt)) }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag("doc_card_${entity.id}"),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).testTag("doc_card_${entity.id}"),
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Miniature clean Word document icon badge
+        Row(modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .width(42.dp)
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier.width(42.dp).height(52.dp).clip(RoundedCornerShape(7.dp))
+                    .background(if (entity.isPdfMode) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Description,
+                    imageVector = if (entity.isPdfMode) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tint = if (entity.isPdfMode) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(22.dp),
                 )
             }
-
             Spacer(Modifier.width(12.dp))
-
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = entity.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (entity.previewText.isNotBlank()) {
-                    Text(
-                        text = entity.previewText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(entity.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (entity.isLocked) Icon(Icons.Outlined.Lock, "Locked", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                 }
-                Text(
-                    text = "$dateStr  •  ${entity.wordCount}w",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                )
+                if (entity.previewText.isNotBlank()) {
+                    Text(entity.previewText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("$dateStr  •  ${if (entity.isPdfMode) "PDF" else "${entity.wordCount}w"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
             }
-
             IconButton(onClick = onTogglePin) {
                 Icon(
-                    imageVector = if (entity.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                    contentDescription = if (entity.isPinned) "Unpin" else "Pin",
+                    if (entity.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    if (entity.isPinned) "Unpin" else "Pin",
                     tint = if (entity.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                     modifier = Modifier.size(19.dp),
                 )
             }
-
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "Options")
-                }
+                IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Outlined.MoreVert, "Options") }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menuExpanded = false; onRename() })
-                    DropdownMenuItem(text = { Text("Duplicate") }, leadingIcon = { Icon(Icons.Outlined.FileCopy, null) }, onClick = { menuExpanded = false; onDuplicate() })
-                    DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) }, onClick = { menuExpanded = false; onMove() })
+                    DropdownMenuItem(text = { Text(s.rename) }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menuExpanded = false; onRename() })
+                    DropdownMenuItem(text = { Text(s.duplicate) }, leadingIcon = { Icon(Icons.Outlined.FileCopy, null) }, onClick = { menuExpanded = false; onDuplicate() })
+                    DropdownMenuItem(text = { Text(s.move) }, leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) }, onClick = { menuExpanded = false; onMove() })
                     DropdownMenuItem(text = { Text("Export .docx") }, leadingIcon = { Icon(Icons.Outlined.Description, null) }, onClick = { menuExpanded = false; onExportDocx() })
-                    DropdownMenuItem(text = { Text("Export .pdf") }, leadingIcon = { Icon(Icons.Outlined.Description, null) }, onClick = { menuExpanded = false; onExportPdf() })
-                    DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menuExpanded = false; onShareDocx() })
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
-                        onClick = { menuExpanded = false; onDelete() },
-                    )
+                    DropdownMenuItem(text = { Text("Export .pdf") }, leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, null) }, onClick = { menuExpanded = false; onExportPdf() })
+                    DropdownMenuItem(text = { Text(s.share) }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menuExpanded = false; onShareDocx() })
+                    DropdownMenuItem(text = { Text(s.delete, color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menuExpanded = false; onDelete() })
                 }
             }
         }

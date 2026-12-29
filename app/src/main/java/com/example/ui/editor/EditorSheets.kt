@@ -20,11 +20,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Print
@@ -82,6 +85,7 @@ import java.util.Locale
 fun TablePickerDialog(
     onDismiss: () -> Unit,
     onInsert: (rows: Int, cols: Int, preset: TableStylePreset) -> Unit,
+    onImportCsv: () -> Unit,
 ) {
     var rows by remember { mutableIntStateOf(3) }
     var cols by remember { mutableIntStateOf(3) }
@@ -102,45 +106,31 @@ fun TablePickerDialog(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(
-                                            if (selected) MaterialTheme.colorScheme.primaryContainer
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .border(
-                                            width = 0.8.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.outline,
-                                            shape = RoundedCornerShape(4.dp),
-                                        )
-                                        .clickable {
-                                            rows = r
-                                            cols = c
-                                        },
+                                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                                        .border(0.8.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                                        .clickable { rows = r; cols = c },
                                 )
                             }
                         }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(TableStylePreset.BLUE_HEADER, TableStylePreset.CLASSIC, TableStylePreset.STRIPED).forEach { p ->
+                    listOf(TableStylePreset.BLUE_HEADER, TableStylePreset.CLASSIC, TableStylePreset.STRIPED, TableStylePreset.DARK_SLATE).forEach { p ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (preset == p) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.clickable { preset = p },
                         ) {
-                            Text(
-                                text = p.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                            Text(p.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
                         }
                     }
                 }
+                OutlinedButton(onClick = { onDismiss(); onImportCsv() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import CSV")
+                }
             }
         },
-        confirmButton = {
-            Button(onClick = { onInsert(rows, cols, preset); onDismiss() }) { Text("Insert") }
-        },
+        confirmButton = { Button(onClick = { onInsert(rows, cols, preset); onDismiss() }) { Text("Insert") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -150,7 +140,7 @@ private data class DrawStroke(val points: List<Offset>, val colorArgb: Int, val 
 @Composable
 fun DrawingCanvasDialog(
     onDismiss: () -> Unit,
-    onSave: (Bitmap) -> Unit,
+    onSave: (bitmap: Bitmap, asOverlay: Boolean) -> Unit,
 ) {
     val strokes = remember { mutableStateListOf<DrawStroke>() }
     var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
@@ -158,24 +148,41 @@ fun DrawingCanvasDialog(
     var activeWidth by remember { mutableStateOf(6f) }
     var canvasSize by remember { mutableStateOf(IntSize(900, 560)) }
 
+    fun renderBitmap(): Bitmap {
+        val w = canvasSize.width.coerceAtLeast(300)
+        val h = canvasSize.height.coerceAtLeast(200)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = AndroidCanvas(bmp)
+        c.drawColor(android.graphics.Color.WHITE)
+        for (s in strokes) {
+            val p = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                color = s.colorArgb
+                strokeWidth = s.widthPx
+                style = AndroidPaint.Style.STROKE
+                strokeCap = AndroidPaint.Cap.ROUND
+                strokeJoin = AndroidPaint.Join.ROUND
+            }
+            val path = android.graphics.Path().apply {
+                moveTo(s.points.first().x, s.points.first().y)
+                s.points.drop(1).forEach { lineTo(it.x, it.y) }
+            }
+            c.drawPath(path, p)
+        }
+        return bmp
+    }
+
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Draw", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text("Draw Pad", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = { strokes.clear() }) { Text("Clear") }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Close") }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close") }
                 }
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(260.dp)
+                        .height(240.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFFAFBFD))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
@@ -183,14 +190,9 @@ fun DrawingCanvasDialog(
                         .pointerInput(activeColor, activeWidth) {
                             detectDragGestures(
                                 onDragStart = { start -> currentPoints = listOf(start) },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    currentPoints = currentPoints + change.position
-                                },
+                                onDrag = { change, _ -> change.consume(); currentPoints = currentPoints + change.position },
                                 onDragEnd = {
-                                    if (currentPoints.size >= 2) {
-                                        strokes.add(DrawStroke(currentPoints, activeColor, activeWidth))
-                                    }
+                                    if (currentPoints.size >= 2) strokes.add(DrawStroke(currentPoints, activeColor, activeWidth))
                                     currentPoints = emptyList()
                                 },
                             )
@@ -199,30 +201,15 @@ fun DrawingCanvasDialog(
                     Canvas(modifier = Modifier.matchParentSize()) {
                         for (s in strokes) {
                             if (s.points.size < 2) continue
-                            val path = Path().apply {
-                                moveTo(s.points.first().x, s.points.first().y)
-                                s.points.drop(1).forEach { lineTo(it.x, it.y) }
-                            }
-                            drawPath(
-                                path = path,
-                                color = Color(s.colorArgb),
-                                style = Stroke(width = s.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                            )
+                            val path = Path().apply { moveTo(s.points.first().x, s.points.first().y); s.points.drop(1).forEach { lineTo(it.x, it.y) } }
+                            drawPath(path, Color(s.colorArgb), style = Stroke(width = s.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round))
                         }
                         if (currentPoints.size >= 2) {
-                            val path = Path().apply {
-                                moveTo(currentPoints.first().x, currentPoints.first().y)
-                                currentPoints.drop(1).forEach { lineTo(it.x, it.y) }
-                            }
-                            drawPath(
-                                path = path,
-                                color = Color(activeColor),
-                                style = Stroke(width = activeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                            )
+                            val path = Path().apply { moveTo(currentPoints.first().x, currentPoints.first().y); currentPoints.drop(1).forEach { lineTo(it.x, it.y) } }
+                            drawPath(path, Color(activeColor), style = Stroke(width = activeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
                         }
                     }
                 }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf(0xFF1F242D.toInt(), 0xFF2B579A.toInt(), 0xFF9E3B3B.toInt(), 0xFF2E6B47.toInt(), 0xFFF2C94C.toInt()).forEach { c ->
                         Box(
@@ -230,11 +217,7 @@ fun DrawingCanvasDialog(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color(c))
-                                .border(
-                                    width = if (activeColor == c) 2.5.dp else 1.dp,
-                                    color = if (activeColor == c) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                    shape = CircleShape,
-                                )
+                                .border(if (activeColor == c) 2.5.dp else 1.dp, if (activeColor == c) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
                                 .clickable { activeColor = c },
                         )
                     }
@@ -249,36 +232,9 @@ fun DrawingCanvasDialog(
                         }
                     }
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        enabled = strokes.isNotEmpty(),
-                        onClick = {
-                            val w = canvasSize.width.coerceAtLeast(300)
-                            val h = canvasSize.height.coerceAtLeast(200)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            val c = AndroidCanvas(bmp)
-                            c.drawColor(android.graphics.Color.WHITE)
-                            for (s in strokes) {
-                                val p = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                                    color = s.colorArgb
-                                    strokeWidth = s.widthPx
-                                    style = AndroidPaint.Style.STROKE
-                                    strokeCap = AndroidPaint.Cap.ROUND
-                                    strokeJoin = AndroidPaint.Join.ROUND
-                                }
-                                val path = android.graphics.Path().apply {
-                                    moveTo(s.points.first().x, s.points.first().y)
-                                    s.points.drop(1).forEach { lineTo(it.x, it.y) }
-                                }
-                                c.drawPath(path, p)
-                            }
-                            onSave(bmp)
-                            onDismiss()
-                        },
-                    ) { Text("Insert") }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    OutlinedButton(enabled = strokes.isNotEmpty(), onClick = { onSave(renderBitmap(), true); onDismiss() }) { Text("Overlay") }
+                    Button(enabled = strokes.isNotEmpty(), onClick = { onSave(renderBitmap(), false); onDismiss() }) { Text("Inline") }
                 }
             }
         }
@@ -291,25 +247,15 @@ fun LinkDialog(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Insert Link") },
-        text = {
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                label = { Text("URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            Button(onClick = { onInsert(url); onDismiss() }) { Text("Apply") }
-        },
+        text = { OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+        confirmButton = { Button(onClick = { onInsert(url); onDismiss() }) { Text("Apply") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
 @Composable
 fun SymbolsDialog(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
-    val symbols = listOf("©", "®", "™", "§", "¶", "•", "—", "–", "…", "°", "±", "×", "÷", "≠", "≤", "≥", "∞", "√", "∑", "π", "→", "←", "↑", "↓", "✓", "★", "৳", "$", "€", "£")
+    val symbols = listOf("©", "®", "™", "§", "¶", "•", "—", "–", "…", "°", "±", "×", "÷", "≠", "≤", "≥", "∞", "√", "∑", "π", "→", "←", "↑", "↓", "✓", "★", "৳", "$", "€", "£", "α", "β", "Δ", "θ", "Ω", "।")
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Symbols") },
@@ -321,17 +267,8 @@ fun SymbolsDialog(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clickable {
-                                        onSelect(sym)
-                                        onDismiss()
-                                    },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(sym, fontSize = 18.sp)
-                                }
-                            }
+                                modifier = Modifier.size(40.dp).clickable { onSelect(sym); onDismiss() },
+                            ) { Box(contentAlignment = Alignment.Center) { Text(sym, fontSize = 18.sp) } }
                         }
                     }
                 }
@@ -366,9 +303,7 @@ fun HeaderFooterDialog(
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = { onSave(header.trim(), footer.trim(), watermark.trim(), showNum); onDismiss() }) { Text("Save") }
-        },
+        confirmButton = { Button(onClick = { onSave(header.trim(), footer.trim(), watermark.trim(), showNum); onDismiss() }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -376,44 +311,58 @@ fun HeaderFooterDialog(
 @Composable
 fun StatsReviewDialog(
     stats: DocumentStats,
+    wordGoal: Int,
     proofIssues: List<ProofIssue>,
+    onSetGoal: (Int) -> Unit,
     onJumpToBlock: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var goalInput by remember { mutableStateOf(if (wordGoal > 0) wordGoal.toString() else "") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Word Count & Proofing") },
+        title = { Text("Stats & Readability") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatRow("Words", stats.words.toString())
+                StatRow("Unique words", stats.uniqueWords.toString())
                 StatRow("Characters", stats.characters.toString())
                 StatRow("No spaces", stats.charactersNoSpaces.toString())
-                StatRow("Paragraphs", stats.paragraphs.toString())
+                StatRow("Paragraphs / Lines", "${stats.paragraphs} / ${stats.lines}")
                 StatRow("Sentences", stats.sentences.toString())
+                StatRow("Avg sentence", "${"%.1f".format(stats.avgSentenceLength)} w")
+                StatRow("Readability", "${stats.readabilityScore}/100")
                 StatRow("Pages", stats.estimatedPages.toString())
-                StatRow("Reading time", "${stats.readingMinutes} min")
+                StatRow("Read / Speak", "${stats.readingMinutes}m / ${stats.speakingMinutes}m")
                 if (stats.tables > 0) StatRow("Tables", stats.tables.toString())
                 if (stats.images > 0) StatRow("Images", stats.images.toString())
+                if (stats.charts > 0) StatRow("Charts", stats.charts.toString())
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    OutlinedTextField(value = goalInput, onValueChange = { goalInput = it.filter(Char::isDigit) }, label = { Text("Word Goal") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(onClick = { onSetGoal(goalInput.toIntOrNull() ?: 0) }) { Text("Set") }
+                }
+
+                if (stats.topKeywords.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Top Keywords", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stats.topKeywords.joinToString("  •  ") { "${it.first} (${it.second})" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
                 if (proofIssues.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Text("Review (${proofIssues.size})", style = MaterialTheme.typography.titleSmall)
-                    LazyColumn(modifier = Modifier.height(140.dp)) {
-                        items(proofIssues) { issue ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onJumpToBlock(issue.blockId)
-                                        onDismiss()
-                                    }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(issue.kind, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(8.dp))
-                                Text(issue.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            }
+                    proofIssues.take(10).forEach { issue ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { onJumpToBlock(issue.blockId); onDismiss() }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(issue.kind, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(issue.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         }
                     }
                 }
@@ -426,8 +375,8 @@ fun StatsReviewDialog(
 @Composable
 private fun StatRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleSmall)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelLarge)
     }
 }
 
@@ -447,17 +396,8 @@ fun CommentsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = { Text("Add comment") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        enabled = draft.isNotBlank(),
-                        onClick = { onAdd(draft); draft = "" },
-                    ) { Text("Add") }
+                    OutlinedTextField(value = draft, onValueChange = { draft = it }, placeholder = { Text("Add comment") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(enabled = draft.isNotBlank(), onClick = { onAdd(draft); draft = "" }) { Text("Add") }
                 }
                 if (comments.isNotEmpty()) {
                     LazyColumn(modifier = Modifier.height(210.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -470,21 +410,13 @@ fun CommentsDialog(
                                 Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(c.text, style = MaterialTheme.typography.bodyMedium)
-                                        Text(
-                                            SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(c.timestamp)),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Text(SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(c.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     IconButton(onClick = { onToggleResolve(c.id) }) {
-                                        Icon(
-                                            Icons.Outlined.CheckCircle,
-                                            contentDescription = "Resolve",
-                                            tint = if (c.resolved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Icon(Icons.Outlined.CheckCircle, "Resolve", tint = if (c.resolved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     IconButton(onClick = { onDelete(c.id) }) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                                        Icon(Icons.Outlined.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -502,6 +434,7 @@ fun RevisionHistoryDialog(
     revisions: List<RevisionEntity>,
     onSaveSnapshot: (String) -> Unit,
     onRestore: (RevisionEntity) -> Unit,
+    onCompare: (RevisionEntity) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var label by remember { mutableStateOf("") }
@@ -511,38 +444,23 @@ fun RevisionHistoryDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        placeholder = { Text("Snapshot name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(onClick = {
-                        onSaveSnapshot(label.ifBlank { "Snapshot" })
-                        label = ""
-                    }) { Text("Save") }
+                    OutlinedTextField(value = label, onValueChange = { label = it }, placeholder = { Text("Snapshot") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(onClick = { onSaveSnapshot(label.ifBlank { "Snapshot" }); label = "" }) { Text("Save") }
                 }
                 if (revisions.isNotEmpty()) {
                     LazyColumn(modifier = Modifier.height(210.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(revisions, key = { it.id }) { rev ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                            Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()) {
                                 Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(rev.label, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            "${rev.wordCount} words  •  " +
-                                                SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(rev.createdAt)),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Text("${rev.wordCount}w  •  " + SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(rev.createdAt)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { onCompare(rev); onDismiss() }) {
+                                        Icon(Icons.Outlined.CompareArrows, "Compare", tint = MaterialTheme.colorScheme.primary)
                                     }
                                     IconButton(onClick = { onRestore(rev); onDismiss() }) {
-                                        Icon(Icons.Outlined.Restore, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.Outlined.Restore, "Restore", tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -556,46 +474,25 @@ fun RevisionHistoryDialog(
 }
 
 @Composable
-fun OutlinePaneDialog(
-    blocks: List<DocBlock>,
-    onJump: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
+fun OutlinePaneDialog(blocks: List<DocBlock>, onJump: (String) -> Unit, onDismiss: () -> Unit) {
     val headings = remember(blocks) {
         blocks.filterIsInstance<DocBlock.Paragraph>().filter {
-            it.text.isNotBlank() && it.kind in setOf(
-                ParagraphKind.TITLE,
-                ParagraphKind.HEADING_1,
-                ParagraphKind.HEADING_2,
-                ParagraphKind.HEADING_3,
-            )
+            it.text.isNotBlank() && it.kind in setOf(ParagraphKind.TITLE, ParagraphKind.HEADING_1, ParagraphKind.HEADING_2, ParagraphKind.HEADING_3)
         }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Outline") },
         text = {
-            if (headings.isEmpty()) {
-                Text("No headings", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                LazyColumn(modifier = Modifier.height(260.dp)) {
-                    items(headings, key = { it.id }) { h ->
-                        val indent = when (h.kind) {
-                            ParagraphKind.HEADING_2 -> 14.dp
-                            ParagraphKind.HEADING_3 -> 28.dp
-                            else -> 0.dp
-                        }
-                        Text(
-                            text = h.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (h.kind == ParagraphKind.TITLE || h.kind == ParagraphKind.HEADING_1) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onJump(h.id); onDismiss() }
-                                .padding(start = indent, top = 8.dp, bottom = 8.dp),
-                        )
-                    }
+            if (headings.isEmpty()) Text("No headings", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else LazyColumn(modifier = Modifier.height(260.dp)) {
+                items(headings, key = { it.id }) { h ->
+                    val indent = when (h.kind) { ParagraphKind.HEADING_2 -> 14.dp; ParagraphKind.HEADING_3 -> 28.dp; else -> 0.dp }
+                    Text(
+                        h.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (h.kind == ParagraphKind.TITLE || h.kind == ParagraphKind.HEADING_1) FontWeight.SemiBold else FontWeight.Normal),
+                        modifier = Modifier.fillMaxWidth().clickable { onJump(h.id); onDismiss() }.padding(start = indent, top = 8.dp, bottom = 8.dp),
+                    )
                 }
             }
         },
@@ -614,32 +511,22 @@ fun ExportShareDialog(
         onDismissRequest = onDismiss,
         title = { Text("Export & Share") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ExportFormat.entries.forEach { format ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Description, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(format.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                             TextButton(onClick = { onSaveAs(format); onDismiss() }) { Text("Save") }
                             IconButton(onClick = { onShare(format); onDismiss() }) {
-                                Icon(Icons.Outlined.Share, contentDescription = "Share ${format.label}", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Share, "Share ${format.label}", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
                 }
-                OutlinedButton(
-                    onClick = { onPrint(); onDismiss() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                OutlinedButton(onClick = { onPrint(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.Print, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Print")
                 }

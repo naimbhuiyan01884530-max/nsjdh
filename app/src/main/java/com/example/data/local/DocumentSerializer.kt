@@ -1,16 +1,36 @@
 package com.example.data.local
 
+import com.example.data.model.BookmarkItem
+import com.example.data.model.BulletGlyph
+import com.example.data.model.ChartSeries
+import com.example.data.model.ChartType
+import com.example.data.model.CitationStyle
+import com.example.data.model.CoverStyle
+import com.example.data.model.DiagramType
 import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.DocComment
+import com.example.data.model.FootnoteItem
+import com.example.data.model.ImageFilterMode
+import com.example.data.model.InkStroke
+import com.example.data.model.InkTool
 import com.example.data.model.InlineStyle
 import com.example.data.model.ListType
+import com.example.data.model.NormalizedPoint
+import com.example.data.model.NumberingStyle
+import com.example.data.model.OverlayKind
+import com.example.data.model.PageBorderStyle
 import com.example.data.model.PageMarginsPreset
+import com.example.data.model.PageNumberFormat
 import com.example.data.model.PageOrientation
+import com.example.data.model.PageOverlayItem
 import com.example.data.model.PageSetup
 import com.example.data.model.PageSizePreset
+import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
+import com.example.data.model.PdfPageTransform
+import com.example.data.model.StationeryStyle
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.TextSpanRange
@@ -36,180 +56,322 @@ object DocumentSerializer {
     fun readFile(file: File): WordDocument? {
         if (!file.exists()) return null
         return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            fromJson(JSONObject(raw))
+            fromJson(JSONObject(file.readText(Charsets.UTF_8)))
         }.getOrNull()
     }
 
     fun toJson(doc: WordDocument): JSONObject {
         val root = JSONObject()
-        root.put("v", 1)
+        root.put("v", 2)
         root.put("id", doc.id)
         root.put("title", doc.title)
         root.put("createdAt", doc.createdAt)
         root.put("updatedAt", doc.updatedAt)
         root.put("trackChanges", doc.trackChangesEnabled)
+        root.put("wordGoal", doc.wordGoal)
+        if (doc.pinHash != null) root.put("pinHash", doc.pinHash)
+        if (doc.sourcePdfFile != null) root.put("sourcePdfFile", doc.sourcePdfFile)
 
         val setup = doc.pageSetup
-        val setupObj = JSONObject().apply {
+        root.put("pageSetup", JSONObject().apply {
             put("pageSize", setup.pageSize.name)
+            put("customW", setup.customWidthPt)
+            put("customH", setup.customHeightPt)
+            put("useCustomSz", setup.useCustomSize)
             put("orientation", setup.orientation.name)
             put("margins", setup.margins.name)
+            put("useCustomM", setup.useCustomMargins)
+            put("mT", setup.marginTopPt.toDouble())
+            put("mB", setup.marginBottomPt.toDouble())
+            put("mL", setup.marginLeftPt.toDouble())
+            put("mR", setup.marginRightPt.toDouble())
             if (setup.pageColorArgb != null) put("pageColor", setup.pageColorArgb)
+            put("borderStyle", setup.pageBorderStyle.name)
+            put("borderColor", setup.pageBorderColorArgb)
+            put("borderW", setup.pageBorderWidthPt.toDouble())
+            put("cols", setup.columns)
+            put("stationery", setup.stationery.name)
             put("header", setup.headerText)
             put("footer", setup.footerText)
+            put("diffFirst", setup.differentFirstPage)
             put("pageNumbers", setup.showPageNumbers)
+            put("pnFmt", setup.pageNumberFormat.name)
             put("watermark", setup.watermarkText)
+            put("wmOp", setup.watermarkOpacity.toDouble())
+            put("wmAng", setup.watermarkAngleDeg.toDouble())
             put("ruler", setup.showRuler)
-            put("twoCol", setup.twoColumnHint)
-        }
-        root.put("pageSetup", setupObj)
+            put("grid", setup.showGridlines)
+            put("lineNums", setup.showLineNumbers)
+        })
 
-        val blocksArr = JSONArray()
-        for (block in doc.blocks) {
-            blocksArr.put(blockToJson(block))
-        }
-        root.put("blocks", blocksArr)
+        root.put("blocks", JSONArray().apply { doc.blocks.forEach { put(blockToJson(it)) } })
 
-        val commentsArr = JSONArray()
-        for (c in doc.comments) {
-            commentsArr.put(JSONObject().apply {
-                put("id", c.id)
-                put("blockId", c.blockId)
-                put("author", c.author)
-                put("text", c.text)
-                put("ts", c.timestamp)
-                put("resolved", c.resolved)
-            })
-        }
-        root.put("comments", commentsArr)
+        root.put("comments", JSONArray().apply {
+            doc.comments.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id); put("blockId", c.blockId); put("author", c.author)
+                    put("text", c.text); put("ts", c.timestamp); put("resolved", c.resolved)
+                })
+            }
+        })
+
+        root.put("footnotes", JSONArray().apply {
+            doc.footnotes.forEach { f ->
+                put(JSONObject().apply {
+                    put("id", f.id); put("idx", f.index); put("text", f.text); put("end", f.isEndnote)
+                })
+            }
+        })
+
+        root.put("bookmarks", JSONArray().apply {
+            doc.bookmarks.forEach { b ->
+                put(JSONObject().apply { put("id", b.id); put("label", b.label); put("blockId", b.blockId) })
+            }
+        })
+
+        root.put("overlays", JSONArray().apply {
+            doc.overlays.forEach { o ->
+                put(JSONObject().apply {
+                    put("id", o.id); put("pg", o.pageIndex); put("kind", o.kind.name)
+                    put("x", o.xFrac.toDouble()); put("y", o.yFrac.toDouble())
+                    put("w", o.wFrac.toDouble()); put("h", o.hFrac.toDouble())
+                    put("rot", o.rotationDeg.toDouble()); put("text", o.text)
+                    put("fill", o.fillArgb); put("stroke", o.strokeArgb); put("tc", o.textColorArgb)
+                    put("sw", o.strokeWidthDp.toDouble()); put("op", o.opacity.toDouble())
+                    if (o.fileName != null) put("file", o.fileName)
+                    put("z", o.zIndex); put("lock", o.locked)
+                })
+            }
+        })
+
+        root.put("ink", JSONArray().apply {
+            doc.inkStrokes.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id); put("pg", s.pageIndex); put("c", s.colorArgb)
+                    put("w", s.widthPx.toDouble()); put("op", s.opacity.toDouble()); put("t", s.tool.name)
+                    val pts = JSONArray()
+                    s.points.forEach { pt -> pts.put(pt.x.toDouble()); pts.put(pt.y.toDouble()) }
+                    put("pts", pts)
+                })
+            }
+        })
+
+        root.put("pdfTx", JSONArray().apply {
+            doc.pdfPageTransforms.forEach { t ->
+                put(JSONObject().apply {
+                    put("src", t.sourcePageIndex); put("rot", t.rotationDeg); put("blank", t.isBlank)
+                })
+            }
+        })
         return root
     }
 
     private fun blockToJson(block: DocBlock): JSONObject = when (block) {
         is DocBlock.Paragraph -> JSONObject().apply {
-            put("type", "p")
-            put("id", block.id)
-            put("text", block.text)
-            put("kind", block.kind.name)
-            put("align", block.align.name)
-            put("list", block.listType.name)
-            put("checked", block.isChecked)
-            put("indent", block.indentLevel)
+            put("type", "p"); put("id", block.id); put("text", block.text)
+            put("kind", block.kind.name); put("align", block.align.name)
+            put("list", block.listType.name); put("bglyph", block.bulletGlyph.name)
+            put("nstyle", block.numberingStyle.name); put("checked", block.isChecked)
+            put("indent", block.indentLevel); put("fli", block.firstLineIndentDp.toDouble())
             put("ls", block.lineSpacingMultiplier.toDouble())
-            put("sa", block.spaceAfterDp.toDouble())
-            put("ff", block.defaultFontFamily)
-            put("fs", block.defaultFontSizeSp.toDouble())
+            put("sb", block.spaceBeforeDp.toDouble()); put("sa", block.spaceAfterDp.toDouble())
+            put("ff", block.defaultFontFamily); put("fs", block.defaultFontSizeSp.toDouble())
             if (block.shadingColorArgb != null) put("shade", block.shadingColorArgb)
+            put("pbdr", block.borderStyle.name); put("dcap", block.dropCap)
             if (block.spans.isNotEmpty()) {
-                val arr = JSONArray()
-                for (span in block.spans) {
-                    val s = span.style
-                    if (s.isEmpty() || span.end <= span.start) continue
-                    arr.put(JSONObject().apply {
-                        put("s", span.start)
-                        put("e", span.end)
-                        if (s.bold) put("b", true)
-                        if (s.italic) put("i", true)
-                        if (s.underline) put("u", true)
-                        if (s.strikethrough) put("st", true)
-                        if (s.superscript) put("sup", true)
-                        if (s.subscript) put("sub", true)
-                        if (s.colorArgb != null) put("c", s.colorArgb)
-                        if (s.highlightArgb != null) put("bg", s.highlightArgb)
-                        if (s.fontFamily != null) put("ff", s.fontFamily)
-                        if (s.fontSizeSp != null) put("fs", s.fontSizeSp.toDouble())
-                        if (s.linkUrl != null) put("url", s.linkUrl)
-                    })
-                }
-                put("spans", arr)
+                put("spans", JSONArray().apply {
+                    block.spans.forEach { span ->
+                        val s = span.style
+                        if (!s.isEmpty() && span.end > span.start) {
+                            put(JSONObject().apply {
+                                put("s", span.start); put("e", span.end)
+                                if (s.bold) put("b", true); if (s.italic) put("i", true)
+                                if (s.underline) put("u", true); if (s.strikethrough) put("st", true)
+                                if (s.superscript) put("sup", true); if (s.subscript) put("sub", true)
+                                if (s.colorArgb != null) put("c", s.colorArgb)
+                                if (s.highlightArgb != null) put("bg", s.highlightArgb)
+                                if (s.fontFamily != null) put("ff", s.fontFamily)
+                                if (s.fontSizeSp != null) put("fs", s.fontSizeSp.toDouble())
+                                if (s.letterSpacingSp != null) put("lsp", s.letterSpacingSp.toDouble())
+                                if (s.linkUrl != null) put("url", s.linkUrl)
+                            })
+                        }
+                    }
+                })
             }
         }
-
         is DocBlock.Table -> JSONObject().apply {
-            put("type", "tbl")
-            put("id", block.id)
-            put("hdr", block.hasHeaderRow)
+            put("type", "tbl"); put("id", block.id); put("hdr", block.hasHeaderRow)
             put("preset", block.stylePreset.name)
-            val rowsArr = JSONArray()
-            for (row in block.rows) {
-                val colsArr = JSONArray()
-                for (cell in row) {
-                    colsArr.put(JSONObject().apply {
-                        put("t", cell.text)
-                        if (cell.bold) put("b", true)
-                        put("a", cell.align.name)
+            put("rows", JSONArray().apply {
+                block.rows.forEach { row ->
+                    put(JSONArray().apply {
+                        row.forEach { cell ->
+                            put(JSONObject().apply {
+                                put("t", cell.text)
+                                if (cell.bold) put("b", true)
+                                put("a", cell.align.name)
+                                if (cell.bgColorArgb != null) put("bg", cell.bgColorArgb)
+                            })
+                        }
                     })
                 }
-                rowsArr.put(colsArr)
-            }
-            put("rows", rowsArr)
+            })
         }
-
         is DocBlock.Image -> JSONObject().apply {
-            put("type", "img")
-            put("id", block.id)
-            put("file", block.fileName)
-            put("cap", block.caption)
-            put("wf", block.widthFraction.toDouble())
-            put("align", block.align.name)
-            put("draw", block.isDrawing)
+            put("type", "img"); put("id", block.id); put("file", block.fileName)
+            put("cap", block.caption); put("wf", block.widthFraction.toDouble())
+            put("align", block.align.name); put("draw", block.isDrawing)
+            put("bdr", block.hasBorder); put("flt", block.filterMode.name); put("rot", block.rotationDeg)
         }
-
-        is DocBlock.Divider -> JSONObject().apply {
-            put("type", "div")
-            put("id", block.id)
-            put("style", block.style.name)
+        is DocBlock.Divider -> JSONObject().apply { put("type", "div"); put("id", block.id); put("style", block.style.name) }
+        is DocBlock.PageBreak -> JSONObject().apply { put("type", "pb"); put("id", block.id) }
+        is DocBlock.Chart -> JSONObject().apply {
+            put("type", "chart"); put("id", block.id); put("ct", block.chartType.name)
+            put("title", block.title); put("leg", block.showLegend); put("vals", block.showValues)
+            put("labels", JSONArray().apply { block.labels.forEach { put(it) } })
+            put("series", JSONArray().apply {
+                block.series.forEach { s ->
+                    put(JSONObject().apply {
+                        put("n", s.name); put("c", s.colorArgb)
+                        put("v", JSONArray().apply { s.values.forEach { put(it.toDouble()) } })
+                    })
+                }
+            })
         }
-
-        is DocBlock.PageBreak -> JSONObject().apply {
-            put("type", "pb")
-            put("id", block.id)
+        is DocBlock.Diagram -> JSONObject().apply {
+            put("type", "diag"); put("id", block.id); put("dt", block.diagramType.name)
+            put("title", block.title); put("c", block.accentArgb)
+            put("nodes", JSONArray().apply { block.nodes.forEach { put(it) } })
+        }
+        is DocBlock.Equation -> JSONObject().apply {
+            put("type", "eq"); put("id", block.id); put("f", block.formula); put("lbl", block.label)
+        }
+        is DocBlock.CodeBlockQr -> JSONObject().apply {
+            put("type", "qr"); put("id", block.id); put("p", block.payload)
+            put("isQr", block.isQr); put("cap", block.caption)
+        }
+        is DocBlock.CoverPage -> JSONObject().apply {
+            put("type", "cover"); put("id", block.id); put("st", block.style.name)
+            put("title", block.title); put("sub", block.subtitle)
+            put("auth", block.author); put("dt", block.dateText); put("c", block.accentArgb)
+        }
+        is DocBlock.TableOfContents -> JSONObject().apply { put("type", "toc"); put("id", block.id); put("title", block.title) }
+        is DocBlock.ListOfFigures -> JSONObject().apply { put("type", "lof"); put("id", block.id); put("title", block.title) }
+        is DocBlock.Bibliography -> JSONObject().apply {
+            put("type", "bib"); put("id", block.id); put("title", block.title); put("st", block.style.name)
         }
     }
 
     fun fromJson(root: JSONObject): WordDocument {
-        val setupObj = root.optJSONObject("pageSetup")
-        val setup = if (setupObj != null) {
-            PageSetup(
-                pageSize = enumOrDefault(setupObj.optString("pageSize"), PageSizePreset.A4),
-                orientation = enumOrDefault(setupObj.optString("orientation"), PageOrientation.PORTRAIT),
-                margins = enumOrDefault(setupObj.optString("margins"), PageMarginsPreset.NORMAL),
-                pageColorArgb = if (setupObj.has("pageColor")) setupObj.optInt("pageColor") else null,
-                headerText = setupObj.optString("header", ""),
-                footerText = setupObj.optString("footer", ""),
-                showPageNumbers = setupObj.optBoolean("pageNumbers", true),
-                watermarkText = setupObj.optString("watermark", ""),
-                showRuler = setupObj.optBoolean("ruler", false),
-                twoColumnHint = setupObj.optBoolean("twoCol", false),
-            )
-        } else PageSetup()
+        val so = root.optJSONObject("pageSetup")
+        val setup = if (so != null) PageSetup(
+            pageSize = enumOrDefault(so.optString("pageSize"), PageSizePreset.A4),
+            customWidthPt = so.optInt("customW", 595),
+            customHeightPt = so.optInt("customH", 842),
+            useCustomSize = so.optBoolean("useCustomSz", false),
+            orientation = enumOrDefault(so.optString("orientation"), PageOrientation.PORTRAIT),
+            margins = enumOrDefault(so.optString("margins"), PageMarginsPreset.NORMAL),
+            useCustomMargins = so.optBoolean("useCustomM", false),
+            marginTopPt = so.optDouble("mT", 54.0).toFloat(),
+            marginBottomPt = so.optDouble("mB", 54.0).toFloat(),
+            marginLeftPt = so.optDouble("mL", 54.0).toFloat(),
+            marginRightPt = so.optDouble("mR", 54.0).toFloat(),
+            pageColorArgb = if (so.has("pageColor")) so.optInt("pageColor") else null,
+            pageBorderStyle = enumOrDefault(so.optString("borderStyle"), PageBorderStyle.NONE),
+            pageBorderColorArgb = so.optInt("borderColor", 0xFF2B579A.toInt()),
+            pageBorderWidthPt = so.optDouble("borderW", 1.5).toFloat(),
+            columns = so.optInt("cols", 1).coerceIn(1, 3),
+            stationery = enumOrDefault(so.optString("stationery"), StationeryStyle.BLANK),
+            headerText = so.optString("header", ""),
+            footerText = so.optString("footer", ""),
+            differentFirstPage = so.optBoolean("diffFirst", false),
+            showPageNumbers = so.optBoolean("pageNumbers", true),
+            pageNumberFormat = enumOrDefault(so.optString("pnFmt"), PageNumberFormat.SIMPLE),
+            watermarkText = so.optString("watermark", ""),
+            watermarkOpacity = so.optDouble("wmOp", 0.08).toFloat(),
+            watermarkAngleDeg = so.optDouble("wmAng", -35.0).toFloat(),
+            showRuler = so.optBoolean("ruler", false),
+            showGridlines = so.optBoolean("grid", false),
+            showLineNumbers = so.optBoolean("lineNums", false),
+        ) else PageSetup()
 
         val blocks = mutableListOf<DocBlock>()
-        val blocksArr = root.optJSONArray("blocks")
-        if (blocksArr != null) {
-            for (idx in 0 until blocksArr.length()) {
-                val obj = blocksArr.optJSONObject(idx) ?: continue
-                blockFromJson(obj)?.let { blocks.add(it) }
-            }
+        root.optJSONArray("blocks")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { blockFromJson(it)?.let(blocks::add) }
         }
         if (blocks.isEmpty()) blocks.add(DocBlock.Paragraph())
 
         val comments = mutableListOf<DocComment>()
-        val commentsArr = root.optJSONArray("comments")
-        if (commentsArr != null) {
-            for (idx in 0 until commentsArr.length()) {
-                val obj = commentsArr.optJSONObject(idx) ?: continue
-                comments.add(
-                    DocComment(
-                        id = obj.optString("id", UUID.randomUUID().toString()),
-                        blockId = obj.optString("blockId", ""),
-                        author = obj.optString("author", "You"),
-                        text = obj.optString("text", ""),
-                        timestamp = obj.optLong("ts", System.currentTimeMillis()),
-                        resolved = obj.optBoolean("resolved", false),
+        root.optJSONArray("comments")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                comments.add(DocComment(o.optString("id", UUID.randomUUID().toString()), o.optString("blockId"), o.optString("author", "You"), o.optString("text"), o.optLong("ts"), o.optBoolean("resolved")))
+            }
+        }
+
+        val footnotes = mutableListOf<FootnoteItem>()
+        root.optJSONArray("footnotes")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                footnotes.add(FootnoteItem(o.optString("id", UUID.randomUUID().toString()), o.optInt("idx", i + 1), o.optString("text"), o.optBoolean("end")))
+            }
+        }
+
+        val bookmarks = mutableListOf<BookmarkItem>()
+        root.optJSONArray("bookmarks")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                bookmarks.add(BookmarkItem(o.optString("id", UUID.randomUUID().toString()), o.optString("label"), o.optString("blockId")))
+            }
+        }
+
+        val overlays = mutableListOf<PageOverlayItem>()
+        root.optJSONArray("overlays")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                overlays.add(
+                    PageOverlayItem(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        pageIndex = o.optInt("pg", 0),
+                        kind = enumOrDefault(o.optString("kind"), OverlayKind.RECT),
+                        xFrac = o.optDouble("x", 0.2).toFloat(),
+                        yFrac = o.optDouble("y", 0.2).toFloat(),
+                        wFrac = o.optDouble("w", 0.35).toFloat(),
+                        hFrac = o.optDouble("h", 0.14).toFloat(),
+                        rotationDeg = o.optDouble("rot", 0.0).toFloat(),
+                        text = o.optString("text", ""),
+                        fillArgb = o.optInt("fill", 0),
+                        strokeArgb = o.optInt("stroke", 0xFF2B579A.toInt()),
+                        textColorArgb = o.optInt("tc", 0xFF1F242D.toInt()),
+                        strokeWidthDp = o.optDouble("sw", 2.0).toFloat(),
+                        opacity = o.optDouble("op", 1.0).toFloat(),
+                        fileName = if (o.has("file")) o.optString("file") else null,
+                        zIndex = o.optInt("z", i),
+                        locked = o.optBoolean("lock", false),
                     )
                 )
+            }
+        }
+
+        val ink = mutableListOf<InkStroke>()
+        root.optJSONArray("ink")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                val ptsArr = o.optJSONArray("pts")
+                val pts = mutableListOf<NormalizedPoint>()
+                if (ptsArr != null) {
+                    var idx = 0
+                    while (idx + 1 < ptsArr.length()) {
+                        pts.add(NormalizedPoint(ptsArr.optDouble(idx).toFloat(), ptsArr.optDouble(idx + 1).toFloat()))
+                        idx += 2
+                    }
+                }
+                if (pts.size >= 2) {
+                    ink.add(InkStroke(o.optString("id", UUID.randomUUID().toString()), o.optInt("pg", 0), pts, o.optInt("c", 0xFF1F242D.toInt()), o.optDouble("w", 4.0).toFloat(), o.optDouble("op", 1.0).toFloat(), enumOrDefault(o.optString("t"), InkTool.PEN)))
+                }
+            }
+        }
+
+        val pdfTx = mutableListOf<PdfPageTransform>()
+        root.optJSONArray("pdfTx")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                pdfTx.add(PdfPageTransform(o.optInt("src", i), o.optInt("rot", 0), o.optBoolean("blank", false)))
             }
         }
 
@@ -219,7 +381,15 @@ object DocumentSerializer {
             blocks = blocks,
             pageSetup = setup,
             comments = comments,
+            footnotes = footnotes,
+            bookmarks = bookmarks,
+            overlays = overlays,
+            inkStrokes = ink,
+            sourcePdfFile = if (root.has("sourcePdfFile")) root.optString("sourcePdfFile") else null,
+            pdfPageTransforms = pdfTx,
             trackChangesEnabled = root.optBoolean("trackChanges", false),
+            wordGoal = root.optInt("wordGoal", 0),
+            pinHash = if (root.has("pinHash")) root.optString("pinHash") else null,
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
         )
@@ -229,104 +399,90 @@ object DocumentSerializer {
         "p" -> {
             val text = obj.optString("text", "")
             val spans = mutableListOf<TextSpanRange>()
-            val arr = obj.optJSONArray("spans")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val s = arr.optJSONObject(i) ?: continue
+            obj.optJSONArray("spans")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { s ->
                     val start = s.optInt("s").coerceIn(0, text.length)
                     val end = s.optInt("e").coerceIn(start, text.length)
-                    if (end <= start) continue
-                    spans.add(
-                        TextSpanRange(
-                            start = start,
-                            end = end,
-                            style = InlineStyle(
-                                bold = s.optBoolean("b", false),
-                                italic = s.optBoolean("i", false),
-                                underline = s.optBoolean("u", false),
-                                strikethrough = s.optBoolean("st", false),
-                                superscript = s.optBoolean("sup", false),
-                                subscript = s.optBoolean("sub", false),
-                                colorArgb = if (s.has("c")) s.optInt("c") else null,
-                                highlightArgb = if (s.has("bg")) s.optInt("bg") else null,
-                                fontFamily = if (s.has("ff")) s.optString("ff") else null,
-                                fontSizeSp = if (s.has("fs")) s.optDouble("fs").toFloat() else null,
-                                linkUrl = if (s.has("url")) s.optString("url") else null,
-                            ),
-                        )
-                    )
+                    if (end > start) {
+                        spans.add(TextSpanRange(start, end, InlineStyle(
+                            bold = s.optBoolean("b"), italic = s.optBoolean("i"),
+                            underline = s.optBoolean("u"), strikethrough = s.optBoolean("st"),
+                            superscript = s.optBoolean("sup"), subscript = s.optBoolean("sub"),
+                            colorArgb = if (s.has("c")) s.optInt("c") else null,
+                            highlightArgb = if (s.has("bg")) s.optInt("bg") else null,
+                            fontFamily = if (s.has("ff")) s.optString("ff") else null,
+                            fontSizeSp = if (s.has("fs")) s.optDouble("fs").toFloat() else null,
+                            letterSpacingSp = if (s.has("lsp")) s.optDouble("lsp").toFloat() else null,
+                            linkUrl = if (s.has("url")) s.optString("url") else null,
+                        )))
+                    }
                 }
             }
             DocBlock.Paragraph(
                 id = obj.optString("id", UUID.randomUUID().toString()),
-                text = text,
-                spans = spans,
+                text = text, spans = spans,
                 kind = enumOrDefault(obj.optString("kind"), ParagraphKind.NORMAL),
                 align = enumOrDefault(obj.optString("align"), DocAlign.LEFT),
                 listType = enumOrDefault(obj.optString("list"), ListType.NONE),
+                bulletGlyph = enumOrDefault(obj.optString("bglyph"), BulletGlyph.DOT),
+                numberingStyle = enumOrDefault(obj.optString("nstyle"), NumberingStyle.DECIMAL),
                 isChecked = obj.optBoolean("checked", false),
                 indentLevel = obj.optInt("indent", 0).coerceIn(0, 6),
+                firstLineIndentDp = obj.optDouble("fli", 0.0).toFloat(),
                 lineSpacingMultiplier = obj.optDouble("ls", 1.35).toFloat().coerceIn(1.0f, 2.5f),
-                spaceAfterDp = obj.optDouble("sa", 6.0).toFloat().coerceIn(0f, 28f),
+                spaceBeforeDp = obj.optDouble("sb", 0.0).toFloat(),
+                spaceAfterDp = obj.optDouble("sa", 6.0).toFloat(),
                 defaultFontFamily = obj.optString("ff", "Inter"),
                 defaultFontSizeSp = obj.optDouble("fs", 14.0).toFloat().coerceIn(8f, 72f),
                 shadingColorArgb = if (obj.has("shade")) obj.optInt("shade") else null,
+                borderStyle = enumOrDefault(obj.optString("pbdr"), ParagraphBorderStyle.NONE),
+                dropCap = obj.optBoolean("dcap", false),
             )
         }
-
         "tbl" -> {
             val rows = mutableListOf<List<TableCellData>>()
-            val rowsArr = obj.optJSONArray("rows")
-            if (rowsArr != null) {
-                for (r in 0 until rowsArr.length()) {
-                    val colsArr = rowsArr.optJSONArray(r) ?: continue
+            obj.optJSONArray("rows")?.let { ra ->
+                for (r in 0 until ra.length()) ra.optJSONArray(r)?.let { ca ->
                     val row = mutableListOf<TableCellData>()
-                    for (c in 0 until colsArr.length()) {
-                        val cell = colsArr.optJSONObject(c)
-                        row.add(
-                            if (cell != null) {
-                                TableCellData(
-                                    text = cell.optString("t", ""),
-                                    bold = cell.optBoolean("b", false),
-                                    align = enumOrDefault(cell.optString("a"), DocAlign.LEFT),
-                                )
-                            } else TableCellData()
-                        )
+                    for (c in 0 until ca.length()) {
+                        val cell = ca.optJSONObject(c)
+                        row.add(if (cell != null) TableCellData(cell.optString("t"), cell.optBoolean("b"), enumOrDefault(cell.optString("a"), DocAlign.LEFT), if (cell.has("bg")) cell.optInt("bg") else null) else TableCellData())
                     }
                     if (row.isNotEmpty()) rows.add(row)
                 }
             }
-            if (rows.isEmpty()) return null
-            DocBlock.Table(
-                id = obj.optString("id", UUID.randomUUID().toString()),
-                rows = rows,
-                hasHeaderRow = obj.optBoolean("hdr", true),
-                stylePreset = enumOrDefault(obj.optString("preset"), TableStylePreset.BLUE_HEADER),
-            )
+            if (rows.isEmpty()) null else DocBlock.Table(obj.optString("id", UUID.randomUUID().toString()), rows, obj.optBoolean("hdr", true), enumOrDefault(obj.optString("preset"), TableStylePreset.BLUE_HEADER))
         }
-
         "img" -> {
-            val file = obj.optString("file", "")
-            if (file.isBlank()) return null
-            DocBlock.Image(
-                id = obj.optString("id", UUID.randomUUID().toString()),
-                fileName = file,
-                caption = obj.optString("cap", ""),
-                widthFraction = obj.optDouble("wf", 0.9).toFloat().coerceIn(0.25f, 1.0f),
-                align = enumOrDefault(obj.optString("align"), DocAlign.CENTER),
-                isDrawing = obj.optBoolean("draw", false),
-            )
+            val f = obj.optString("file")
+            if (f.isBlank()) null else DocBlock.Image(obj.optString("id", UUID.randomUUID().toString()), f, obj.optString("cap"), obj.optDouble("wf", 0.9).toFloat().coerceIn(0.25f, 1.0f), enumOrDefault(obj.optString("align"), DocAlign.CENTER), obj.optBoolean("draw"), obj.optBoolean("bdr"), enumOrDefault(obj.optString("flt"), ImageFilterMode.ORIGINAL), obj.optInt("rot", 0))
         }
-
-        "div" -> DocBlock.Divider(
-            id = obj.optString("id", UUID.randomUUID().toString()),
-            style = enumOrDefault(obj.optString("style"), DividerStyle.SOLID),
-        )
-
-        "pb" -> DocBlock.PageBreak(
-            id = obj.optString("id", UUID.randomUUID().toString()),
-        )
-
+        "div" -> DocBlock.Divider(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("style"), DividerStyle.SOLID))
+        "pb" -> DocBlock.PageBreak(obj.optString("id", UUID.randomUUID().toString()))
+        "chart" -> {
+            val labels = mutableListOf<String>()
+            obj.optJSONArray("labels")?.let { for (i in 0 until it.length()) labels.add(it.optString(i)) }
+            val series = mutableListOf<ChartSeries>()
+            obj.optJSONArray("series")?.let { sa ->
+                for (i in 0 until sa.length()) sa.optJSONObject(i)?.let { so ->
+                    val vals = mutableListOf<Float>()
+                    so.optJSONArray("v")?.let { va -> for (j in 0 until va.length()) vals.add(va.optDouble(j).toFloat()) }
+                    series.add(ChartSeries(so.optString("n", "Series"), vals, so.optInt("c", 0xFF2B579A.toInt())))
+                }
+            }
+            DocBlock.Chart(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("ct"), ChartType.BAR), obj.optString("title", "Chart"), labels.ifEmpty { listOf("A", "B") }, series, obj.optBoolean("leg", true), obj.optBoolean("vals", true))
+        }
+        "diag" -> {
+            val nodes = mutableListOf<String>()
+            obj.optJSONArray("nodes")?.let { for (i in 0 until it.length()) nodes.add(it.optString(i)) }
+            DocBlock.Diagram(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("dt"), DiagramType.PROCESS), obj.optString("title", "Diagram"), nodes.ifEmpty { listOf("Step 1", "Step 2") }, obj.optInt("c", 0xFF2B579A.toInt()))
+        }
+        "eq" -> DocBlock.Equation(obj.optString("id", UUID.randomUUID().toString()), obj.optString("f"), obj.optString("lbl"))
+        "qr" -> DocBlock.CodeBlockQr(obj.optString("id", UUID.randomUUID().toString()), obj.optString("p"), obj.optBoolean("isQr", true), obj.optString("cap"))
+        "cover" -> DocBlock.CoverPage(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("st"), CoverStyle.MODERN_SLATE), obj.optString("title", "Title"), obj.optString("sub"), obj.optString("auth"), obj.optString("dt"), obj.optInt("c", 0xFF2B579A.toInt()))
+        "toc" -> DocBlock.TableOfContents(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Table of Contents"))
+        "lof" -> DocBlock.ListOfFigures(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Tables & Figures"))
+        "bib" -> DocBlock.Bibliography(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "References"), enumOrDefault(obj.optString("st"), CitationStyle.APA))
         else -> null
     }
 

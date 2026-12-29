@@ -15,6 +15,13 @@ val InterFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.Bold),
 )
 
+val NotoSansBengaliFontFamily = FontFamily(
+    Font(R.font.noto_sans_bengali, FontWeight.Normal),
+    Font(R.font.noto_sans_bengali, FontWeight.Medium),
+    Font(R.font.noto_sans_bengali, FontWeight.SemiBold),
+    Font(R.font.noto_sans_bengali, FontWeight.Bold),
+)
+
 val OpenSansFontFamily = FontFamily(
     Font(R.font.open_sans, FontWeight.Normal),
     Font(R.font.open_sans, FontWeight.Medium),
@@ -43,6 +50,7 @@ val JetBrainsMonoFontFamily = FontFamily(
 )
 
 fun resolveFontFamily(key: String): FontFamily = when (key) {
+    "Noto Sans Bengali" -> NotoSansBengaliFontFamily
     "Open Sans" -> OpenSansFontFamily
     "Lora" -> LoraFontFamily
     "Merriweather" -> MerriweatherFontFamily
@@ -52,10 +60,22 @@ fun resolveFontFamily(key: String): FontFamily = when (key) {
 
 val AvailableDocFonts = listOf(
     "Inter",
+    "Noto Sans Bengali",
     "Open Sans",
     "Lora",
     "Merriweather",
     "JetBrains Mono",
+)
+
+val ChartPaletteColors = listOf(
+    0xFF2B579A.toInt(),
+    0xFF3D687D.toInt(),
+    0xFF2E6B47.toInt(),
+    0xFFB36B2A.toInt(),
+    0xFF8C3B4E.toInt(),
+    0xFF5E4E8C.toInt(),
+    0xFF5A738E.toInt(),
+    0xFF9C7E32.toInt(),
 )
 
 val AppTypography = Typography(

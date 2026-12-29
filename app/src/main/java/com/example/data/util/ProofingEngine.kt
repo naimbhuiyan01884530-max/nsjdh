@@ -10,6 +10,11 @@ object ProofingEngine {
     private val wordRegex = Regex("[\\p{L}\\p{N}]+(?:['’-][\\p{L}\\p{N}]+)*")
     private val sentenceRegex = Regex("[.!?।]+")
     private val repeatedWordRegex = Regex("\\b([\\p{L}]{2,})\\s+\\1\\b", RegexOption.IGNORE_CASE)
+    private val stopWords = setOf(
+        "the", "and", "for", "that", "this", "with", "from", "have", "are", "was", "were",
+        "not", "but", "you", "your", "our", "will", "can", "all", "one", "has", "been", "into",
+        "এর", "এবং", "একটি", "হয়", "করে", "করা", "জন্য", "থেকে", "সাথে", "এই", "সেই", "ও",
+    )
 
     fun computeStats(doc: WordDocument): DocumentStats {
         var words = 0
@@ -17,9 +22,13 @@ object ProofingEngine {
         var charsNoSpaces = 0
         var paragraphs = 0
         var sentences = 0
+        var lines = 0
         var tables = 0
         var images = 0
+        var charts = 0
         var pageBreaks = 0
+        val freq = mutableMapOf<String, Int>()
+        val unique = mutableSetOf<String>()
 
         for (block in doc.blocks) {
             when (block) {
@@ -29,46 +38,67 @@ object ProofingEngine {
                         paragraphs++
                         chars += t.length
                         charsNoSpaces += t.count { !it.isWhitespace() }
-                        words += wordRegex.findAll(t).count()
+                        lines += t.count { it == '\n' } + 1
+                        val found = wordRegex.findAll(t).toList()
+                        words += found.size
+                        for (m in found) {
+                            val w = m.value.lowercase()
+                            unique.add(w)
+                            if (w.length >= 3 && w !in stopWords) freq[w] = (freq[w] ?: 0) + 1
+                        }
                         val sCount = sentenceRegex.findAll(t).count()
                         sentences += if (sCount > 0) sCount else 1
                     }
                 }
                 is DocBlock.Table -> {
                     tables++
-                    for (row in block.rows) {
-                        for (cell in row) {
-                            val t = cell.text
-                            if (t.isNotBlank()) {
-                                chars += t.length
-                                charsNoSpaces += t.count { !it.isWhitespace() }
-                                words += wordRegex.findAll(t).count()
-                            }
+                    for (row in block.rows) for (cell in row) {
+                        val t = cell.text
+                        if (t.isNotBlank() && !t.startsWith("=")) {
+                            chars += t.length
+                            charsNoSpaces += t.count { !it.isWhitespace() }
+                            words += wordRegex.findAll(t).count()
                         }
                     }
                 }
                 is DocBlock.Image -> images++
+                is DocBlock.Chart, is DocBlock.Diagram -> charts++
                 is DocBlock.PageBreak -> pageBreaks++
-                is DocBlock.Divider -> Unit
+                else -> Unit
             }
         }
 
-        val estimatedPages = (ceil(words / 320.0).toInt() + pageBreaks).coerceAtLeast(1)
-        val readingMinutes = ceil(words / 200.0).toInt().coerceAtLeast(if (words > 0) 1 else 0)
+        val estimatedPages = if (doc.sourcePdfFile != null && doc.pdfPageTransforms.isNotEmpty()) {
+            doc.pdfPageTransforms.size
+        } else {
+            (ceil(words / 300.0).toInt() + pageBreaks).coerceAtLeast(1)
+        }
+        val avgSentence = if (sentences > 0) words.toFloat() / sentences else 0f
+        val readability = (100f - (avgSentence * 2.1f)).toInt().coerceIn(10, 100)
+        val topKw = freq.entries.sortedByDescending { it.value }.take(10).map { it.key to it.value }
+
         return DocumentStats(
             words = words,
             characters = chars,
             charactersNoSpaces = charsNoSpaces,
             paragraphs = paragraphs,
             sentences = sentences,
+            lines = lines,
+            uniqueWords = unique.size,
+            avgSentenceLength = avgSentence,
+            readabilityScore = readability,
+            topKeywords = topKw,
             tables = tables,
             images = images,
+            charts = charts,
             estimatedPages = estimatedPages,
-            readingMinutes = readingMinutes,
+            readingMinutes = ceil(words / 200.0).toInt().coerceAtLeast(if (words > 0) 1 else 0),
+            speakingMinutes = ceil(words / 130.0).toInt().coerceAtLeast(if (words > 0) 1 else 0),
         )
     }
 
     fun previewSnippet(doc: WordDocument): String {
+        if (doc.sourcePdfFile != null) return "PDF"
         for (block in doc.blocks) {
             if (block is DocBlock.Paragraph && block.text.isNotBlank()) {
                 return block.text.trim().replace('\n', ' ').take(120)
@@ -81,11 +111,8 @@ object ProofingEngine {
         for (block in doc.blocks) {
             when (block) {
                 is DocBlock.Paragraph -> if (block.text.isNotBlank()) appendLine(block.text)
-                is DocBlock.Table -> {
-                    for (row in block.rows) {
-                        appendLine(row.joinToString(" | ") { it.text })
-                    }
-                }
+                is DocBlock.Table -> block.rows.forEach { r -> appendLine(r.joinToString(" | ") { it.text }) }
+                is DocBlock.Equation -> appendLine(block.formula)
                 else -> Unit
             }
         }
@@ -96,25 +123,13 @@ object ProofingEngine {
         for (block in doc.blocks) {
             if (block !is DocBlock.Paragraph || block.text.isBlank()) continue
             val text = block.text
-
-            repeatedWordRegex.findAll(text).take(5).forEach { match ->
-                issues.add(ProofIssue(block.id, match.value, "Repeated word"))
-            }
-
-            if (text.contains("  ")) {
-                issues.add(ProofIssue(block.id, text.take(40).trim(), "Double space"))
-            }
-
-            val wordCount = wordRegex.findAll(text).count()
-            if (wordCount > 45 && !text.contains('.')) {
-                issues.add(ProofIssue(block.id, text.take(44).trim() + "…", "Long sentence"))
-            }
-
-            val firstChar = text.firstOrNull { !it.isWhitespace() }
-            if (firstChar != null && firstChar.isLowerCase() && wordCount >= 4) {
-                issues.add(ProofIssue(block.id, text.take(36).trim(), "Capitalization"))
-            }
-            if (issues.size >= 40) break
+            repeatedWordRegex.findAll(text).take(5).forEach { issues.add(ProofIssue(block.id, it.value, "Repeated")) }
+            if (text.contains("  ")) issues.add(ProofIssue(block.id, text.take(40).trim(), "Spacing"))
+            val wc = wordRegex.findAll(text).count()
+            if (wc > 42 && !text.contains('.') && !text.contains('।')) issues.add(ProofIssue(block.id, text.take(44).trim() + "…", "Long"))
+            val first = text.firstOrNull { !it.isWhitespace() }
+            if (first != null && first.isLowerCase() && wc >= 4) issues.add(ProofIssue(block.id, text.take(36).trim(), "Case"))
+            if (issues.size >= 50) break
         }
         return issues
     }

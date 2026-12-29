@@ -2,6 +2,7 @@ package com.example.ui.editor
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -12,29 +13,55 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.WordDocApplication
 import com.example.data.io.PdfExportEngine
+import com.example.data.local.CitationEntity
 import com.example.data.local.DocumentRepository
 import com.example.data.local.ExportFormat
 import com.example.data.local.PreferencesManager
 import com.example.data.local.RevisionEntity
+import com.example.data.local.SignatureEntity
+import com.example.data.local.SnippetEntity
 import com.example.data.model.AppThemeMode
+import com.example.data.model.BookmarkItem
+import com.example.data.model.BulletGlyph
+import com.example.data.model.ChartSeries
+import com.example.data.model.ChartType
+import com.example.data.model.CitationStyle
+import com.example.data.model.CoverStyle
+import com.example.data.model.DiagramType
+import com.example.data.model.DiffLine
 import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.DocComment
 import com.example.data.model.DocumentStats
+import com.example.data.model.EditorToolMode
 import com.example.data.model.EditorViewMode
 import com.example.data.model.FindMatch
+import com.example.data.model.FootnoteItem
+import com.example.data.model.ImageFilterMode
+import com.example.data.model.InkStroke
+import com.example.data.model.InkTool
 import com.example.data.model.InlineStyle
 import com.example.data.model.ListType
+import com.example.data.model.NormalizedPoint
+import com.example.data.model.NumberingStyle
+import com.example.data.model.OverlayKind
+import com.example.data.model.PageOverlayItem
 import com.example.data.model.PageSetup
+import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
+import com.example.data.model.PdfPageTransform
 import com.example.data.model.ProofIssue
 import com.example.data.model.RibbonTab
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.WordDocument
+import com.example.data.util.DiffAndReadability
 import com.example.data.util.ImageHelper
 import com.example.data.util.ProofingEngine
+import com.example.data.util.SecurityUtil
+import com.example.data.util.TableFormulaEngine
+import com.example.ui.i18n.AppLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -51,6 +78,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.hypot
 
 data class EditorUiState(
     val document: WordDocument = WordDocument(),
@@ -67,16 +95,40 @@ data class EditorUiState(
     val activeRibbonTab: RibbonTab = RibbonTab.HOME,
     val viewMode: EditorViewMode = EditorViewMode.PRINT,
     val zoomPercent: Float = 1f,
+    // Dual-layer Ink & Floating Overlays
+    val toolMode: EditorToolMode = EditorToolMode.TEXT,
+    val activeInkTool: InkTool = InkTool.PEN,
+    val activeInkColor: Int = 0xFF1F242D.toInt(),
+    val activeInkWidth: Float = 5f,
+    val activeInkOpacity: Float = 1f,
+    val selectedOverlayId: String? = null,
+    val activePdfPageIndex: Int = 0,
+    // Find & Replace Pro
     val findBarVisible: Boolean = false,
     val findQuery: String = "",
     val replaceQuery: String = "",
+    val findRegex: Boolean = false,
+    val findMatchCase: Boolean = false,
+    val findWholeWord: Boolean = false,
     val findMatches: List<FindMatch> = emptyList(),
     val activeMatchIndex: Int = 0,
+    // Productivity & Focus
     val formatPainterStyle: InlineStyle? = null,
+    val formatPainterLocked: Boolean = false,
+    val focusMode: Boolean = false,
+    val clipboardHistory: List<String> = emptyList(),
+    val pomodoroSecondsLeft: Int = 25 * 60,
+    val pomodoroRunning: Boolean = false,
+    // Review / Stats / Diff
     val stats: DocumentStats = DocumentStats(),
     val proofIssues: List<ProofIssue> = emptyList(),
+    val diffLines: List<DiffLine> = emptyList(),
     val isSpeaking: Boolean = false,
     val ttsSpeed: Float = 1.0f,
+    // Full-screen modes
+    val showPreviewScreen: Boolean = false,
+    val showOrganizerScreen: Boolean = false,
+    // Events
     val scrollToBlockEvent: Pair<Long, Int>? = null,
     val focusBlockId: String? = null,
     val statusMessage: String? = null,
@@ -95,10 +147,20 @@ class EditorViewModel(
     val revisions: StateFlow<List<RevisionEntity>> = repository.observeRevisions(documentId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val signatures: StateFlow<List<SignatureEntity>> = repository.signaturesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val snippets: StateFlow<List<SnippetEntity>> = repository.snippetsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val citations: StateFlow<List<CitationEntity>> = repository.citationsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val undoStack = ArrayDeque<WordDocument>(40)
     private val redoStack = ArrayDeque<WordDocument>(40)
     private var autoSaveJob: Job? = null
     private var statsJob: Job? = null
+    private var pomodoroJob: Job? = null
     private var lastUndoPushMs = 0L
     private var autoSaveEnabled = true
 
@@ -128,7 +190,7 @@ class EditorViewModel(
 
     private fun pushUndoSnapshot(doc: WordDocument, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastUndoPushMs < 600L) return
+        if (!force && now - lastUndoPushMs < 550L) return
         lastUndoPushMs = now
         if (undoStack.size >= 35) undoStack.removeFirst()
         undoStack.addLast(doc)
@@ -246,7 +308,9 @@ class EditorViewModel(
         val painter = _uiState.value.formatPainterStyle
         if (painter != null && p != null && selection.start != selection.end) {
             applySpanTransform { painter }
-            _uiState.update { it.copy(formatPainterStyle = null) }
+            if (!_uiState.value.formatPainterLocked) {
+                _uiState.update { it.copy(formatPainterStyle = null) }
+            }
             return
         }
         _uiState.update {
@@ -254,6 +318,7 @@ class EditorViewModel(
                 activeBlockId = blockId,
                 activeSelection = selection,
                 activeParagraph = p,
+                selectedOverlayId = null,
                 activeStyle = if (p != null) RichTextHelper.effectiveStyleAt(p.spans, selection) else InlineStyle(),
             )
         }
@@ -264,11 +329,9 @@ class EditorViewModel(
         if (existingIdx == -1) return
         val existing = _uiState.value.document.blocks[existingIdx] as? DocBlock.Paragraph ?: return
 
-        // Handle pressing Enter at the end or middle -> split cleanly into Word paragraph blocks
         if (newText.length == existing.text.length + 1) {
             val diffIdx = findSingleInsertIndex(existing.text, newText)
             if (diffIdx != -1 && newText[diffIdx] == '\n') {
-                // If empty list item, exit list mode instead of creating endless bullets
                 if (existing.text.isBlank() && existing.listType != ListType.NONE) {
                     updateDocument(forceUndo = true) { doc ->
                         doc.copy(
@@ -320,9 +383,13 @@ class EditorViewModel(
             kind = nextKind,
             align = p.align,
             listType = p.listType,
+            bulletGlyph = p.bulletGlyph,
+            numberingStyle = p.numberingStyle,
             isChecked = false,
             indentLevel = p.indentLevel,
+            firstLineIndentDp = p.firstLineIndentDp,
             lineSpacingMultiplier = p.lineSpacingMultiplier,
+            spaceBeforeDp = p.spaceBeforeDp,
             spaceAfterDp = p.spaceAfterDp,
             defaultFontFamily = p.defaultFontFamily,
             defaultFontSizeSp = if (nextKind == p.kind) p.defaultFontSizeSp else nextKind.defaultSizeSp,
@@ -381,13 +448,8 @@ class EditorViewModel(
         }
     }
 
-    fun consumeFocusRequest() {
-        _uiState.update { it.copy(focusBlockId = null) }
-    }
-
-    fun consumeScrollEvent() {
-        _uiState.update { it.copy(scrollToBlockEvent = null) }
-    }
+    fun consumeFocusRequest() { _uiState.update { it.copy(focusBlockId = null) } }
+    fun consumeScrollEvent() { _uiState.update { it.copy(scrollToBlockEvent = null) } }
 
     // Inline formatting actions
     fun toggleBold() = toggleSpan({ it.bold }) { s, v -> s.copy(bold = v) }
@@ -396,11 +458,9 @@ class EditorViewModel(
     fun toggleStrikethrough() = toggleSpan({ it.strikethrough }) { s, v -> s.copy(strikethrough = v) }
     fun toggleSuperscript() = toggleSpan({ it.superscript }) { s, v -> s.copy(superscript = v, subscript = false) }
     fun toggleSubscript() = toggleSpan({ it.subscript }) { s, v -> s.copy(subscript = v, superscript = false) }
-
     fun setTextColor(argb: Int?) = applySpanTransform { it.copy(colorArgb = argb) }
-    fun setHighlightColor(argb: Int?) = applySpanTransform {
-        it.copy(highlightArgb = if (argb == 0) null else argb)
-    }
+    fun setHighlightColor(argb: Int?) = applySpanTransform { it.copy(highlightArgb = if (argb == 0) null else argb) }
+    fun setLetterSpacing(sp: Float?) = applySpanTransform { it.copy(letterSpacingSp = sp) }
 
     fun setLink(url: String) {
         val clean = url.trim().takeIf { it.isNotEmpty() } ?: return
@@ -408,7 +468,6 @@ class EditorViewModel(
     }
 
     fun setFontFamily(font: String) {
-        val p = activeParagraphOrFirst() ?: return
         val sel = _uiState.value.activeSelection
         if (sel.start != sel.end) {
             applySpanTransform { it.copy(fontFamily = font) }
@@ -441,8 +500,11 @@ class EditorViewModel(
                 align = DocAlign.LEFT,
                 listType = ListType.NONE,
                 indentLevel = 0,
+                firstLineIndentDp = 0f,
                 defaultFontSizeSp = 14f,
                 shadingColorArgb = null,
+                borderStyle = ParagraphBorderStyle.NONE,
+                dropCap = false,
             )
         }
     }
@@ -462,19 +524,20 @@ class EditorViewModel(
             "Title" -> sub.split(' ').joinToString(" ") { w ->
                 w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
             }
+            "Sentence" -> sub.lowercase(Locale.getDefault()).replaceFirstChar { it.titlecase(Locale.getDefault()) }
             else -> sub
         }
         val newText = p.text.replaceRange(s, e, converted)
         updateParagraph { it.copy(text = newText) }
     }
 
-    fun toggleFormatPainter() {
+    fun toggleFormatPainter(lock: Boolean = false) {
         val active = _uiState.value.formatPainterStyle
-        if (active != null) {
-            _uiState.update { it.copy(formatPainterStyle = null) }
+        if (active != null && _uiState.value.formatPainterLocked == lock) {
+            _uiState.update { it.copy(formatPainterStyle = null, formatPainterLocked = false) }
         } else {
-            _uiState.update { it.copy(formatPainterStyle = it.activeStyle) }
-            emitStatus("Select text to paste style")
+            _uiState.update { it.copy(formatPainterStyle = it.activeStyle, formatPainterLocked = lock) }
+            emitStatus(if (lock) "Format painter locked" else "Select text to apply style")
         }
     }
 
@@ -491,6 +554,19 @@ class EditorViewModel(
     fun setListType(listType: ListType) = updateParagraph {
         it.copy(listType = if (it.listType == listType) ListType.NONE else listType)
     }
+    fun setBulletGlyph(glyph: BulletGlyph) = updateParagraph {
+        it.copy(listType = ListType.BULLET, bulletGlyph = glyph)
+    }
+    fun setNumberingStyle(style: NumberingStyle) = updateParagraph {
+        it.copy(listType = ListType.NUMBERED, numberingStyle = style)
+    }
+    fun setParagraphBorder(style: ParagraphBorderStyle) = updateParagraph {
+        it.copy(borderStyle = style)
+    }
+    fun toggleDropCap() = updateParagraph { it.copy(dropCap = !it.dropCap) }
+    fun setFirstLineIndent(dp: Float) = updateParagraph { it.copy(firstLineIndentDp = dp.coerceIn(0f, 48f)) }
+    fun setSpaceBefore(dp: Float) = updateParagraph { it.copy(spaceBeforeDp = dp.coerceIn(0f, 36f)) }
+    fun setSpaceAfter(dp: Float) = updateParagraph { it.copy(spaceAfterDp = dp.coerceIn(0f, 36f)) }
 
     fun toggleChecklistItem(blockId: String) {
         updateDocument(forceUndo = true) { doc ->
@@ -514,59 +590,364 @@ class EditorViewModel(
         it.copy(shadingColorArgb = if (argb == 0) null else argb)
     }
 
-    // Insert actions
+    // Block ordering
+    fun moveBlockUp(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            val idx = doc.blocks.indexOfFirst { it.id == blockId }
+            if (idx <= 0) doc else {
+                val list = doc.blocks.toMutableList()
+                val item = list.removeAt(idx)
+                list.add(idx - 1, item)
+                doc.copy(blocks = list)
+            }
+        }
+    }
+
+    fun moveBlockDown(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            val idx = doc.blocks.indexOfFirst { it.id == blockId }
+            if (idx == -1 || idx >= doc.blocks.lastIndex) doc else {
+                val list = doc.blocks.toMutableList()
+                val item = list.removeAt(idx)
+                list.add(idx + 1, item)
+                doc.copy(blocks = list)
+            }
+        }
+    }
+
+    fun duplicateBlock(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            val idx = doc.blocks.indexOfFirst { it.id == blockId }
+            if (idx == -1) doc else {
+                val b = doc.blocks[idx]
+                val copy: DocBlock = when (b) {
+                    is DocBlock.Paragraph -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Table -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Image -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Divider -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.PageBreak -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Chart -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Diagram -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Equation -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.CodeBlockQr -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.CoverPage -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.TableOfContents -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.ListOfFigures -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Bibliography -> b.copy(id = UUID.randomUUID().toString())
+                }
+                val list = doc.blocks.toMutableList()
+                list.add(idx + 1, copy)
+                doc.copy(blocks = list)
+            }
+        }
+    }
+
+    // Dual-layer: Direct Ink Mode
+    fun setToolMode(mode: EditorToolMode) {
+        _uiState.update { it.copy(toolMode = mode, selectedOverlayId = if (mode == EditorToolMode.INK) null else it.selectedOverlayId) }
+    }
+    fun setActiveInkTool(tool: InkTool) {
+        val defaultWidth = when (tool) {
+            InkTool.FINE_LINER -> 2.5f
+            InkTool.PEN -> 5f
+            InkTool.BRUSH -> 12f
+            InkTool.HIGHLIGHTER -> 22f
+            InkTool.ERASER -> 16f
+        }
+        _uiState.update { it.copy(activeInkTool = tool, activeInkWidth = defaultWidth, toolMode = EditorToolMode.INK) }
+    }
+    fun setActiveInkColor(argb: Int) { _uiState.update { it.copy(activeInkColor = argb) } }
+    fun setActiveInkWidth(w: Float) { _uiState.update { it.copy(activeInkWidth = w.coerceIn(1.5f, 36f)) } }
+    fun setActiveInkOpacity(a: Float) { _uiState.update { it.copy(activeInkOpacity = a.coerceIn(0.15f, 1f)) } }
+    fun setActivePdfPageIndex(idx: Int) { _uiState.update { it.copy(activePdfPageIndex = idx.coerceAtLeast(0)) } }
+
+    fun addInkStroke(stroke: InkStroke) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(inkStrokes = doc.inkStrokes + stroke)
+        }
+    }
+
+    fun undoLastStroke() {
+        updateDocument(forceUndo = true) { doc ->
+            if (doc.inkStrokes.isEmpty()) doc else doc.copy(inkStrokes = doc.inkStrokes.dropLast(1))
+        }
+    }
+
+    fun eraseStrokeAt(pageIndex: Int, pt: NormalizedPoint) {
+        val threshold = 0.045f
+        val curr = _uiState.value.document.inkStrokes
+        val filtered = curr.filterNot { stroke ->
+            stroke.pageIndex == pageIndex && stroke.points.any { p -> hypot(p.x - pt.x, p.y - pt.y) < threshold }
+        }
+        if (filtered.size != curr.size) {
+            updateDocument(recordUndo = true, forceUndo = false) { it.copy(inkStrokes = filtered) }
+        }
+    }
+
+    fun clearPageInk(pageIndex: Int) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(inkStrokes = doc.inkStrokes.filterNot { it.pageIndex == pageIndex })
+        }
+    }
+
+    // Floating Overlays (Shapes, Text Box, Stamps, Signatures, Sticky Notes, Redactions, Images)
+    fun addOverlay(
+        kind: OverlayKind,
+        text: String = "",
+        strokeArgb: Int = 0xFF2B579A.toInt(),
+        fillArgb: Int = 0x00000000,
+        fileName: String? = null,
+        pageIndex: Int = _uiState.value.activePdfPageIndex,
+    ) {
+        val maxZ = _uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0
+        val item = PageOverlayItem(
+            pageIndex = pageIndex,
+            kind = kind,
+            xFrac = 0.22f,
+            yFrac = 0.18f,
+            wFrac = when (kind) {
+                OverlayKind.LINE, OverlayKind.ARROW -> 0.42f
+                OverlayKind.STAMP -> 0.36f
+                OverlayKind.SIGNATURE -> 0.4f
+                OverlayKind.REDACTION -> 0.44f
+                else -> 0.34f
+            },
+            hFrac = when (kind) {
+                OverlayKind.LINE -> 0.06f
+                OverlayKind.ARROW -> 0.08f
+                OverlayKind.STAMP -> 0.08f
+                OverlayKind.REDACTION -> 0.06f
+                OverlayKind.SIGNATURE -> 0.12f
+                else -> 0.13f
+            },
+            text = text,
+            strokeArgb = strokeArgb,
+            fillArgb = fillArgb,
+            fileName = fileName,
+            zIndex = maxZ + 1,
+        )
+        updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + item) }
+        _uiState.update { it.copy(selectedOverlayId = item.id, toolMode = EditorToolMode.TEXT) }
+    }
+
+    fun updateOverlay(item: PageOverlayItem) {
+        updateDocument(recordUndo = true, forceUndo = false) { doc ->
+            doc.copy(overlays = doc.overlays.map { if (it.id == item.id) item else it })
+        }
+    }
+
+    fun deleteOverlay(id: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(overlays = doc.overlays.filterNot { it.id == id })
+        }
+        _uiState.update { if (it.selectedOverlayId == id) it.copy(selectedOverlayId = null) else it }
+    }
+
+    fun selectOverlay(id: String?) { _uiState.update { it.copy(selectedOverlayId = id) } }
+
+    fun bringOverlayForward(id: String) {
+        val maxZ = _uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(overlays = doc.overlays.map { if (it.id == id) it.copy(zIndex = maxZ + 1) else it })
+        }
+    }
+
+    fun sendOverlayBack(id: String) {
+        val minZ = _uiState.value.document.overlays.minOfOrNull { it.zIndex } ?: 0
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(overlays = doc.overlays.map { if (it.id == id) it.copy(zIndex = minZ - 1) else it })
+        }
+    }
+
+    fun duplicateOverlay(id: String) {
+        val src = _uiState.value.document.overlays.firstOrNull { it.id == id } ?: return
+        val maxZ = _uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0
+        val dup = src.copy(
+            id = UUID.randomUUID().toString(),
+            xFrac = (src.xFrac + 0.04f).coerceAtMost(0.75f),
+            yFrac = (src.yFrac + 0.04f).coerceAtMost(0.8f),
+            zIndex = maxZ + 1,
+        )
+        updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + dup) }
+        _uiState.update { it.copy(selectedOverlayId = dup.id) }
+    }
+
+    fun convertImageBlockToOverlay(blockId: String) {
+        val img = _uiState.value.document.blocks.firstOrNull { it.id == blockId } as? DocBlock.Image ?: return
+        addOverlay(kind = OverlayKind.IMAGE, fileName = img.fileName)
+        deleteBlock(blockId)
+        emitStatus("Converted to overlay")
+    }
+
+    // Signatures, Snippets, Citations CRUD
+    fun saveAndInsertSignature(label: String, bitmap: Bitmap, asOverlay: Boolean) {
+        viewModelScope.launch {
+            val fileName = ImageHelper.saveBitmapAsPng(getApplication(), bitmap, "sig")
+            repository.saveSignature(label, fileName)
+            if (asOverlay) addOverlay(kind = OverlayKind.SIGNATURE, fileName = fileName)
+            else insertBlockAfterActive(DocBlock.Image(fileName = fileName, widthFraction = 0.5f, isDrawing = true))
+        }
+    }
+
+    fun insertSavedSignature(sig: SignatureEntity, asOverlay: Boolean) {
+        if (asOverlay) addOverlay(kind = OverlayKind.SIGNATURE, fileName = sig.fileName)
+        else insertBlockAfterActive(DocBlock.Image(fileName = sig.fileName, widthFraction = 0.5f, isDrawing = true))
+    }
+
+    fun deleteSignature(id: String) { viewModelScope.launch { repository.deleteSignature(id) } }
+
+    fun saveSnippet(title: String, content: String) { viewModelScope.launch { repository.saveSnippet(title, content) } }
+    fun deleteSnippet(id: String) { viewModelScope.launch { repository.deleteSnippet(id) } }
+
+    fun saveCitation(author: String, year: String, title: String, source: String, url: String) {
+        viewModelScope.launch {
+            repository.saveCitation(CitationEntity(UUID.randomUUID().toString(), author.trim(), year.trim(), title.trim(), source.trim(), url.trim()))
+        }
+    }
+    fun deleteCitation(id: String) { viewModelScope.launch { repository.deleteCitation(id) } }
+    fun insertInlineCitation(c: CitationEntity, style: CitationStyle) {
+        val tag = when (style) {
+            CitationStyle.APA -> "(${c.author.substringBefore(' ')}, ${c.year})"
+            CitationStyle.MLA -> "(${c.author.substringBefore(' ')})"
+            CitationStyle.IEEE -> "[${c.year}]"
+        }
+        insertTextAtCursor(tag)
+    }
+
+    // PDF Organizer transforms & split export
+    fun updatePdfTransforms(transforms: List<PdfPageTransform>) {
+        updateDocument(forceUndo = true) { it.copy(pdfPageTransforms = transforms) }
+        emitStatus("Pages updated")
+    }
+
+    fun exportPdfSubset(pageIndices: List<Int>, targetUri: Uri) {
+        viewModelScope.launch {
+            val ok = repository.exportPdfSubset(_uiState.value.document, pageIndices, targetUri)
+            emitStatus(if (ok) "Exported subset PDF" else "Export failed")
+        }
+    }
+
+    // Insert standard & Pro blocks
     fun insertTable(rows: Int, cols: Int, preset: TableStylePreset = TableStylePreset.BLUE_HEADER) {
         val r = rows.coerceIn(1, 20)
         val c = cols.coerceIn(1, 10)
         val data = List(r) { ri ->
-            List(c) { ci ->
-                if (ri == 0) TableCellData("Column ${ci + 1}", bold = true) else TableCellData("")
-            }
+            List(c) { ci -> if (ri == 0) TableCellData("Column ${ci + 1}", bold = true) else TableCellData("") }
         }
         insertBlockAfterActive(DocBlock.Table(rows = data, stylePreset = preset))
+    }
+
+    fun importCsvTableFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val table = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                        TableFormulaEngine.fromCsv(it.bufferedReader(Charsets.UTF_8).readText())
+                    }
+                }.getOrNull()
+            }
+            if (table != null) insertBlockAfterActive(table) else emitStatus("CSV failed")
+        }
     }
 
     fun insertImageFromUri(uri: Uri) {
         viewModelScope.launch {
             val fileName = ImageHelper.importImageFromUri(getApplication(), uri)
-            if (fileName != null) {
-                insertBlockAfterActive(DocBlock.Image(fileName = fileName))
-            } else {
-                emitStatus("Failed to load image")
-            }
+            if (fileName != null) insertBlockAfterActive(DocBlock.Image(fileName = fileName))
+            else emitStatus("Failed to load image")
         }
     }
 
-    fun insertDrawingBitmap(bitmap: android.graphics.Bitmap) {
+    fun insertDrawingBitmap(bitmap: Bitmap, asOverlay: Boolean = false) {
         viewModelScope.launch {
             val fileName = ImageHelper.saveBitmapAsPng(getApplication(), bitmap, "draw")
-            insertBlockAfterActive(DocBlock.Image(fileName = fileName, widthFraction = 0.85f, isDrawing = true))
+            if (asOverlay) addOverlay(kind = OverlayKind.IMAGE, fileName = fileName)
+            else insertBlockAfterActive(DocBlock.Image(fileName = fileName, widthFraction = 0.85f, isDrawing = true))
         }
     }
 
-    fun insertDivider(style: DividerStyle = DividerStyle.SOLID) =
-        insertBlockAfterActive(DocBlock.Divider(style = style))
-
-    fun insertPageBreak() =
-        insertBlockAfterActive(DocBlock.PageBreak())
-
-    fun insertCallout() =
-        insertBlockAfterActive(DocBlock.Paragraph(text = "", kind = ParagraphKind.CALLOUT, defaultFontSizeSp = 13.5f))
-
-    fun insertQuote() =
-        insertBlockAfterActive(DocBlock.Paragraph(text = "", kind = ParagraphKind.QUOTE, defaultFontSizeSp = 14f))
-
-    fun insertDateStamp() {
-        val stamp = SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(Date())
-        insertTextAtCursor(stamp)
+    fun insertChart(type: ChartType, title: String, labels: List<String>, values: List<Float>, showLegend: Boolean) {
+        insertBlockAfterActive(
+            DocBlock.Chart(
+                chartType = type,
+                title = title.ifBlank { "Chart" },
+                labels = labels,
+                series = listOf(ChartSeries("Series 1", values, 0xFF2B579A.toInt())),
+                showLegend = showLegend,
+            )
+        )
     }
 
-    fun insertTimeStamp() {
-        val stamp = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
-        insertTextAtCursor(stamp)
+    fun updateChart(blockId: String, type: ChartType, title: String, labels: List<String>, values: List<Float>, showLegend: Boolean) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Chart) b.copy(
+                    chartType = type,
+                    title = title.ifBlank { "Chart" },
+                    labels = labels,
+                    series = listOf(ChartSeries("Series 1", values, b.series.firstOrNull()?.colorArgb ?: 0xFF2B579A.toInt())),
+                    showLegend = showLegend,
+                ) else b
+            })
+        }
     }
 
+    fun insertDiagram(type: DiagramType, title: String, nodes: List<String>) {
+        insertBlockAfterActive(DocBlock.Diagram(diagramType = type, title = title.ifBlank { "Diagram" }, nodes = nodes))
+    }
+
+    fun updateDiagram(blockId: String, type: DiagramType, title: String, nodes: List<String>) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Diagram) b.copy(diagramType = type, title = title, nodes = nodes) else b
+            })
+        }
+    }
+
+    fun insertEquation(formula: String, label: String) {
+        insertBlockAfterActive(DocBlock.Equation(formula = formula.ifBlank { "E = mc²" }, label = label))
+    }
+
+    fun updateEquation(blockId: String, formula: String, label: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Equation) b.copy(formula = formula, label = label) else b
+            })
+        }
+    }
+
+    fun insertQrBarcode(payload: String, isQr: Boolean, caption: String) {
+        insertBlockAfterActive(DocBlock.CodeBlockQr(payload = payload.ifBlank { "WordDoc" }, isQr = isQr, caption = caption))
+    }
+
+    fun insertCoverPage(style: CoverStyle, title: String, subtitle: String, author: String, dateText: String) {
+        val cover = DocBlock.CoverPage(style = style, title = title, subtitle = subtitle, author = author, dateText = dateText)
+        updateDocument(forceUndo = true) { doc ->
+            val withoutOld = doc.blocks.filterNot { it is DocBlock.CoverPage }
+            doc.copy(blocks = listOf(cover, DocBlock.PageBreak()) + withoutOld)
+        }
+    }
+
+    fun updateCoverPage(blockId: String, style: CoverStyle, title: String, subtitle: String, author: String, dateText: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.CoverPage) b.copy(style = style, title = title, subtitle = subtitle, author = author, dateText = dateText) else b
+            })
+        }
+    }
+
+    fun insertToc() = insertBlockAfterActive(DocBlock.TableOfContents())
+    fun insertListOfFigures() = insertBlockAfterActive(DocBlock.ListOfFigures())
+    fun insertBibliography(style: CitationStyle) = insertBlockAfterActive(DocBlock.Bibliography(style = style))
+    fun insertDivider(style: DividerStyle = DividerStyle.SOLID) = insertBlockAfterActive(DocBlock.Divider(style = style))
+    fun insertPageBreak() = insertBlockAfterActive(DocBlock.PageBreak())
+    fun insertCallout() = insertBlockAfterActive(DocBlock.Paragraph(text = "", kind = ParagraphKind.CALLOUT, defaultFontSizeSp = 13.5f))
+    fun insertQuote() = insertBlockAfterActive(DocBlock.Paragraph(text = "", kind = ParagraphKind.QUOTE, defaultFontSizeSp = 14f))
+
+    fun insertDateStamp() = insertTextAtCursor(SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(Date()))
+    fun insertTimeStamp() = insertTextAtCursor(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date()))
     fun insertSymbol(symbol: String) = insertTextAtCursor(symbol)
+    fun insertRawText(snippet: String) = insertTextAtCursor(snippet)
 
     private fun insertTextAtCursor(snippet: String) {
         val p = activeParagraphOrFirst() ?: return
@@ -594,117 +975,101 @@ class EditorViewModel(
         }
     }
 
-    // Table editing actions
+    // Footnotes, Endnotes, Bookmarks
+    fun addFootnote(text: String, isEndnote: Boolean) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val nextIdx = _uiState.value.document.footnotes.count { it.isEndnote == isEndnote } + 1
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(footnotes = doc.footnotes + FootnoteItem(index = nextIdx, text = clean, isEndnote = isEndnote))
+        }
+        val marker = if (isEndnote) "[e$nextIdx]" else "[$nextIdx]"
+        insertTextAtCursor(marker)
+    }
+
+    fun deleteFootnote(id: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(footnotes = doc.footnotes.filterNot { it.id == id })
+        }
+    }
+
+    fun addBookmark(label: String) {
+        val clean = label.trim()
+        if (clean.isEmpty()) return
+        val blockId = _uiState.value.activeBlockId ?: _uiState.value.document.blocks.firstOrNull()?.id ?: return
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(bookmarks = doc.bookmarks + BookmarkItem(label = clean, blockId = blockId))
+        }
+    }
+
+    fun deleteBookmark(id: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(bookmarks = doc.bookmarks.filterNot { it.id == id })
+        }
+    }
+
+    // Table editing & Pro actions
     fun updateTableCell(blockId: String, rowIdx: Int, colIdx: Int, newText: String) {
         updateDocument(recordUndo = true, forceUndo = false) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Table) {
-                        val rows = b.rows.mapIndexed { r, row ->
-                            if (r == rowIdx) row.mapIndexed { c, cell ->
-                                if (c == colIdx) cell.copy(text = newText) else cell
-                            } else row
-                        }
-                        b.copy(rows = rows)
-                    } else b
-                }
-            )
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table) {
+                    val rows = b.rows.mapIndexed { r, row ->
+                        if (r == rowIdx) row.mapIndexed { c, cell -> if (c == colIdx) cell.copy(text = newText) else cell } else row
+                    }
+                    b.copy(rows = rows)
+                } else b
+            })
         }
     }
 
-    fun addTableRow(blockId: String) {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Table) {
-                        val cols = b.rows.firstOrNull()?.size ?: 2
-                        b.copy(rows = b.rows + listOf(List(cols) { TableCellData() }))
-                    } else b
-                }
-            )
-        }
+    fun addTableRow(blockId: String) = updateTable(blockId) { b ->
+        val cols = b.rows.firstOrNull()?.size ?: 2
+        b.copy(rows = b.rows + listOf(List(cols) { TableCellData() }))
     }
-
-    fun addTableColumn(blockId: String) {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Table) {
-                        b.copy(rows = b.rows.mapIndexed { r, row ->
-                            row + TableCellData(if (r == 0 && b.hasHeaderRow) "Column" else "")
-                        })
-                    } else b
-                }
-            )
-        }
+    fun duplicateLastTableRow(blockId: String) = updateTable(blockId) { b ->
+        val last = b.rows.lastOrNull() ?: return@updateTable b
+        b.copy(rows = b.rows + listOf(last.map { it.copy() }))
     }
-
-    fun removeTableRow(blockId: String) {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Table && b.rows.size > 1) {
-                        b.copy(rows = b.rows.dropLast(1))
-                    } else b
-                }
-            )
-        }
+    fun addTableColumn(blockId: String) = updateTable(blockId) { b ->
+        b.copy(rows = b.rows.mapIndexed { r, row -> row + TableCellData(if (r == 0 && b.hasHeaderRow) "Column" else "") })
     }
-
-    fun removeTableColumn(blockId: String) {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Table && (b.rows.firstOrNull()?.size ?: 0) > 1) {
-                        b.copy(rows = b.rows.map { it.dropLast(1) })
-                    } else b
-                }
-            )
-        }
+    fun removeTableRow(blockId: String) = updateTable(blockId) { b ->
+        if (b.rows.size > 1) b.copy(rows = b.rows.dropLast(1)) else b
     }
-
-    fun cycleTableStyle(blockId: String) {
+    fun removeTableColumn(blockId: String) = updateTable(blockId) { b ->
+        if ((b.rows.firstOrNull()?.size ?: 0) > 1) b.copy(rows = b.rows.map { it.dropLast(1) }) else b
+    }
+    fun sortTable(blockId: String, colIdx: Int, ascending: Boolean) = updateTable(blockId) {
+        TableFormulaEngine.sortRows(it, colIdx, ascending)
+    }
+    fun addAutoSumRow(blockId: String) = updateTable(blockId) { TableFormulaEngine.addAutoSumRow(it) }
+    fun cycleTableStyle(blockId: String) = updateTable(blockId) { b ->
         val all = TableStylePreset.entries
+        b.copy(stylePreset = all[(all.indexOf(b.stylePreset) + 1) % all.size])
+    }
+    fun tintTableCell(blockId: String, rowIdx: Int, colIdx: Int, argb: Int?) = updateTable(blockId) { b ->
+        b.copy(rows = b.rows.mapIndexed { r, row ->
+            if (r == rowIdx) row.mapIndexed { c, cell -> if (c == colIdx) cell.copy(bgColorArgb = argb) else cell } else row
+        })
+    }
+
+    private fun updateTable(blockId: String, transform: (DocBlock.Table) -> DocBlock.Table) {
         updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Table) {
-                        val next = all[(all.indexOf(b.stylePreset) + 1) % all.size]
-                        b.copy(stylePreset = next)
-                    } else b
-                }
-            )
+            doc.copy(blocks = doc.blocks.map { b -> if (b.id == blockId && b is DocBlock.Table) transform(b) else b })
         }
     }
 
-    // Image actions
-    fun updateImageWidth(blockId: String, fraction: Float) {
-        updateDocument(recordUndo = false) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Image) b.copy(widthFraction = fraction.coerceIn(0.25f, 1.0f)) else b
-                }
-            )
-        }
-    }
+    // Image actions & scan filters
+    fun updateImageWidth(blockId: String, fraction: Float) = updateImage(blockId, false) { it.copy(widthFraction = fraction.coerceIn(0.25f, 1.0f)) }
+    fun updateImageCaption(blockId: String, caption: String) = updateImage(blockId, false) { it.copy(caption = caption) }
+    fun updateImageAlign(blockId: String, align: DocAlign) = updateImage(blockId, true) { it.copy(align = align) }
+    fun updateImageFilter(blockId: String, filter: ImageFilterMode) = updateImage(blockId, true) { it.copy(filterMode = filter) }
+    fun rotateImage90(blockId: String) = updateImage(blockId, true) { it.copy(rotationDeg = (it.rotationDeg + 90) % 360) }
+    fun toggleImageBorder(blockId: String) = updateImage(blockId, true) { it.copy(hasBorder = !it.hasBorder) }
 
-    fun updateImageCaption(blockId: String, caption: String) {
-        updateDocument(recordUndo = false) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Image) b.copy(caption = caption) else b
-                }
-            )
-        }
-    }
-
-    fun updateImageAlign(blockId: String, align: DocAlign) {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Image) b.copy(align = align) else b
-                }
-            )
+    private fun updateImage(blockId: String, recordUndo: Boolean, transform: (DocBlock.Image) -> DocBlock.Image) {
+        updateDocument(recordUndo = recordUndo, forceUndo = recordUndo) { doc ->
+            doc.copy(blocks = doc.blocks.map { b -> if (b.id == blockId && b is DocBlock.Image) transform(b) else b })
         }
     }
 
@@ -715,45 +1080,73 @@ class EditorViewModel(
         }
     }
 
-    // Layout & View controls
+    // Layout, View, Language & Full-screen toggles
     fun updatePageSetup(transform: (PageSetup) -> PageSetup) {
         updateDocument(forceUndo = true) { it.copy(pageSetup = transform(it.pageSetup)) }
     }
-
-    fun setRibbonExpanded(expanded: Boolean) {
-        _uiState.update { it.copy(ribbonExpanded = expanded) }
-    }
-
-    fun setRibbonTab(tab: RibbonTab) {
-        _uiState.update { it.copy(activeRibbonTab = tab, ribbonExpanded = true) }
-    }
-
+    fun setRibbonExpanded(expanded: Boolean) { _uiState.update { it.copy(ribbonExpanded = expanded) } }
+    fun setRibbonTab(tab: RibbonTab) { _uiState.update { it.copy(activeRibbonTab = tab, ribbonExpanded = true) } }
     fun setViewMode(mode: EditorViewMode) {
         _uiState.update { it.copy(viewMode = mode) }
         viewModelScope.launch { preferences.setDefaultViewMode(mode) }
     }
+    fun setZoom(zoom: Float) { _uiState.update { it.copy(zoomPercent = zoom.coerceIn(0.75f, 1.5f)) } }
+    fun setThemeMode(mode: AppThemeMode) { viewModelScope.launch { preferences.setThemeMode(mode) } }
+    fun setLanguage(lang: AppLanguage) { viewModelScope.launch { preferences.setLanguage(lang) } }
+    fun toggleFocusMode() { _uiState.update { it.copy(focusMode = !it.focusMode) } }
+    fun setShowPreviewScreen(show: Boolean) { _uiState.update { it.copy(showPreviewScreen = show) } }
+    fun setShowOrganizerScreen(show: Boolean) { _uiState.update { it.copy(showOrganizerScreen = show) } }
+    fun setWordGoal(goal: Int) { updateDocument(recordUndo = false) { it.copy(wordGoal = goal.coerceAtLeast(0)) } }
 
-    fun setZoom(zoom: Float) {
-        _uiState.update { it.copy(zoomPercent = zoom.coerceIn(0.75f, 1.5f)) }
+    fun setDocumentPin(pin: String?) {
+        val hash = pin?.trim()?.takeIf { it.isNotEmpty() }?.let { SecurityUtil.hashPin(it) }
+        updateDocument(recordUndo = false) { it.copy(pinHash = hash) }
+        viewModelScope.launch { repository.setDocumentPinHash(documentId, hash) }
+        emitStatus(if (hash != null) "PIN enabled" else "PIN removed")
     }
 
-    fun setThemeMode(mode: AppThemeMode) {
-        viewModelScope.launch { preferences.setThemeMode(mode) }
+    // Clipboard ring
+    fun pushClipboardSnippet(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _uiState.update {
+            val next = (listOf(clean) + it.clipboardHistory.filterNot { item -> item == clean }).take(15)
+            it.copy(clipboardHistory = next)
+        }
+        emitStatus("Copied to ring")
+    }
+    fun clearClipboardHistory() { _uiState.update { it.copy(clipboardHistory = emptyList()) } }
+
+    // Pomodoro timer
+    fun togglePomodoro() {
+        val running = _uiState.value.pomodoroRunning
+        if (running) {
+            pomodoroJob?.cancel()
+            _uiState.update { it.copy(pomodoroRunning = false) }
+        } else {
+            _uiState.update { it.copy(pomodoroRunning = true) }
+            pomodoroJob = viewModelScope.launch {
+                while (_uiState.value.pomodoroSecondsLeft > 0) {
+                    delay(1000)
+                    _uiState.update { it.copy(pomodoroSecondsLeft = (it.pomodoroSecondsLeft - 1).coerceAtLeast(0)) }
+                }
+                _uiState.update { it.copy(pomodoroRunning = false, statusMessage = "Timer complete") }
+            }
+        }
+    }
+    fun resetPomodoro(minutes: Int = 25) {
+        pomodoroJob?.cancel()
+        _uiState.update { it.copy(pomodoroRunning = false, pomodoroSecondsLeft = minutes * 60) }
     }
 
     fun jumpToBlock(blockId: String) {
         val idx = _uiState.value.document.blocks.indexOfFirst { it.id == blockId }
         if (idx >= 0) {
-            _uiState.update {
-                it.copy(
-                    scrollToBlockEvent = System.currentTimeMillis() to idx,
-                    activeBlockId = blockId,
-                )
-            }
+            _uiState.update { it.copy(scrollToBlockEvent = System.currentTimeMillis() to idx, activeBlockId = blockId) }
         }
     }
 
-    // Find & Replace
+    // Find & Replace Pro (Regex / Case / Whole Word)
     fun setFindBarVisible(visible: Boolean) {
         _uiState.update {
             it.copy(
@@ -763,33 +1156,41 @@ class EditorViewModel(
             )
         }
     }
-
     fun setFindQuery(query: String) {
         _uiState.update { it.copy(findQuery = query, activeMatchIndex = 0) }
         recomputeFindMatches()
     }
+    fun setReplaceQuery(query: String) { _uiState.update { it.copy(replaceQuery = query) } }
+    fun toggleFindRegex() { _uiState.update { it.copy(findRegex = !it.findRegex) }; recomputeFindMatches() }
+    fun toggleFindMatchCase() { _uiState.update { it.copy(findMatchCase = !it.findMatchCase) }; recomputeFindMatches() }
+    fun toggleFindWholeWord() { _uiState.update { it.copy(findWholeWord = !it.findWholeWord) }; recomputeFindMatches() }
 
-    fun setReplaceQuery(query: String) {
-        _uiState.update { it.copy(replaceQuery = query) }
+    private fun buildSearchRegex(state: EditorUiState): Regex? {
+        if (state.findQuery.isEmpty()) return null
+        val pattern = when {
+            state.findRegex -> state.findQuery
+            state.findWholeWord -> "\\b${Regex.escape(state.findQuery)}\\b"
+            else -> Regex.escape(state.findQuery)
+        }
+        val opts = if (state.findMatchCase) emptySet() else setOf(RegexOption.IGNORE_CASE)
+        return runCatching { Regex(pattern, opts) }.getOrNull()
     }
 
     private fun recomputeFindMatches() {
-        val query = _uiState.value.findQuery
-        if (query.isEmpty()) {
+        val snapshot = _uiState.value
+        val regex = buildSearchRegex(snapshot)
+        if (regex == null) {
             _uiState.update { it.copy(findMatches = emptyList(), activeMatchIndex = 0) }
             return
         }
-        val doc = _uiState.value.document
         viewModelScope.launch(Dispatchers.Default) {
             val matches = mutableListOf<FindMatch>()
-            doc.blocks.forEachIndexed { idx, block ->
+            snapshot.document.blocks.forEachIndexed { idx, block ->
                 if (block is DocBlock.Paragraph) {
-                    var start = 0
-                    while (true) {
-                        val found = block.text.indexOf(query, start, ignoreCase = true)
-                        if (found == -1) break
-                        matches.add(FindMatch(block.id, idx, found, found + query.length))
-                        start = found + query.length.coerceAtLeast(1)
+                    regex.findAll(block.text).forEach { mr ->
+                        if (mr.range.first <= mr.range.last) {
+                            matches.add(FindMatch(block.id, idx, mr.range.first, mr.range.last + 1))
+                        }
                     }
                 }
             }
@@ -804,24 +1205,14 @@ class EditorViewModel(
         val matches = _uiState.value.findMatches
         if (matches.isEmpty()) return
         val next = (_uiState.value.activeMatchIndex + 1) % matches.size
-        _uiState.update {
-            it.copy(
-                activeMatchIndex = next,
-                scrollToBlockEvent = System.currentTimeMillis() to matches[next].blockIndex,
-            )
-        }
+        _uiState.update { it.copy(activeMatchIndex = next, scrollToBlockEvent = System.currentTimeMillis() to matches[next].blockIndex) }
     }
 
     fun prevFindMatch() {
         val matches = _uiState.value.findMatches
         if (matches.isEmpty()) return
         val prev = (_uiState.value.activeMatchIndex - 1 + matches.size) % matches.size
-        _uiState.update {
-            it.copy(
-                activeMatchIndex = prev,
-                scrollToBlockEvent = System.currentTimeMillis() to matches[prev].blockIndex,
-            )
-        }
+        _uiState.update { it.copy(activeMatchIndex = prev, scrollToBlockEvent = System.currentTimeMillis() to matches[prev].blockIndex) }
     }
 
     fun replaceActiveMatch() {
@@ -831,41 +1222,38 @@ class EditorViewModel(
         val target = matches[state.activeMatchIndex.coerceIn(matches.indices)]
         val repl = state.replaceQuery
         updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == target.blockId && b is DocBlock.Paragraph && target.end <= b.text.length) {
-                        val newText = b.text.replaceRange(target.start, target.end, repl)
-                        val adj = RichTextHelper.adjustSpansForTextEdit(b.text, newText, b.spans)
-                        b.copy(text = newText, spans = adj)
-                    } else b
-                }
-            )
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == target.blockId && b is DocBlock.Paragraph && target.end <= b.text.length) {
+                    val newText = b.text.replaceRange(target.start, target.end, repl)
+                    val adj = RichTextHelper.adjustSpansForTextEdit(b.text, newText, b.spans)
+                    b.copy(text = newText, spans = adj)
+                } else b
+            })
         }
         recomputeFindMatches()
     }
 
     fun replaceAllMatches() {
-        val query = _uiState.value.findQuery
-        if (query.isEmpty()) return
-        val repl = _uiState.value.replaceQuery
+        val state = _uiState.value
+        val regex = buildSearchRegex(state) ?: return
+        val repl = state.replaceQuery
         var count = 0
         updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b is DocBlock.Paragraph && b.text.contains(query, ignoreCase = true)) {
-                        val regex = Regex(Regex.escape(query), RegexOption.IGNORE_CASE)
-                        count += regex.findAll(b.text).count()
-                        val newText = regex.replace(b.text, Regex.escapeReplacement(repl))
-                        b.copy(text = newText, spans = emptyList())
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b is DocBlock.Paragraph) {
+                    val hits = regex.findAll(b.text).count()
+                    if (hits > 0) {
+                        count += hits
+                        b.copy(text = regex.replace(b.text, Regex.escapeReplacement(repl)), spans = emptyList())
                     } else b
-                }
-            )
+                } else b
+            })
         }
         emitStatus("Replaced $count")
         recomputeFindMatches()
     }
 
-    // Comments & Review
+    // Comments, Review & Diff Compare
     fun addComment(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -874,27 +1262,21 @@ class EditorViewModel(
             doc.copy(comments = doc.comments + DocComment(blockId = blockId, text = clean))
         }
     }
-
     fun toggleCommentResolved(commentId: String) {
         updateDocument(forceUndo = false) { doc ->
             doc.copy(comments = doc.comments.map { if (it.id == commentId) it.copy(resolved = !it.resolved) else it })
         }
     }
-
     fun deleteComment(commentId: String) {
         updateDocument(forceUndo = false) { doc ->
             doc.copy(comments = doc.comments.filterNot { it.id == commentId })
         }
     }
-
     fun toggleTrackChanges() {
         val next = !_uiState.value.document.trackChangesEnabled
         updateDocument(forceUndo = false) { it.copy(trackChangesEnabled = next) }
-        if (next) {
-            saveNow(createSnapshotLabel = "Track Start")
-        }
+        if (next) saveNow(createSnapshotLabel = "Track Start")
     }
-
     fun runProofingCheck() {
         val doc = _uiState.value.document
         viewModelScope.launch(Dispatchers.Default) {
@@ -902,7 +1284,6 @@ class EditorViewModel(
             _uiState.update { it.copy(proofIssues = issues) }
         }
     }
-
     fun restoreRevision(rev: RevisionEntity) {
         viewModelScope.launch {
             val restored = repository.restoreRevision(rev)
@@ -913,36 +1294,33 @@ class EditorViewModel(
             }
         }
     }
+    fun compareWithRevision(rev: RevisionEntity) {
+        viewModelScope.launch {
+            val oldDoc = repository.loadRevisionDoc(rev) ?: return@launch
+            val diff = withContext(Dispatchers.Default) {
+                DiffAndReadability.diffDocuments(oldDoc, _uiState.value.document)
+            }
+            _uiState.update { it.copy(diffLines = diff) }
+        }
+    }
 
     // Offline Text-to-Speech (Read Aloud)
     fun toggleReadAloud() {
-        if (_uiState.value.isSpeaking) {
-            stopReadAloud()
-            return
-        }
+        if (_uiState.value.isSpeaking) { stopReadAloud(); return }
         val text = ProofingEngine.extractPlainText(_uiState.value.document)
         if (text.isBlank()) return
-        if (tts == null) {
-            tts = TextToSpeech(getApplication(), this)
-        } else if (ttsReady) {
-            speakText(text)
-        }
+        if (tts == null) tts = TextToSpeech(getApplication(), this)
+        else if (ttsReady) speakText(text)
     }
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    _uiState.update { it.copy(isSpeaking = true) }
-                }
-                override fun onDone(utteranceId: String?) {
-                    _uiState.update { it.copy(isSpeaking = false) }
-                }
+                override fun onStart(utteranceId: String?) { _uiState.update { it.copy(isSpeaking = true) } }
+                override fun onDone(utteranceId: String?) { _uiState.update { it.copy(isSpeaking = false) } }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    _uiState.update { it.copy(isSpeaking = false) }
-                }
+                override fun onError(utteranceId: String?) { _uiState.update { it.copy(isSpeaking = false) } }
             })
             val text = ProofingEngine.extractPlainText(_uiState.value.document)
             if (text.isNotBlank()) speakText(text)
@@ -953,17 +1331,14 @@ class EditorViewModel(
 
     private fun speakText(text: String) {
         tts?.setSpeechRate(_uiState.value.ttsSpeed)
-        val chunk = text.take(3800)
-        tts?.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        tts?.speak(text.take(3800), TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
         _uiState.update { it.copy(isSpeaking = true) }
     }
-
     fun setTtsSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.6f, 2.0f)
         _uiState.update { it.copy(ttsSpeed = clamped) }
         tts?.setSpeechRate(clamped)
     }
-
     fun stopReadAloud() {
         tts?.stop()
         _uiState.update { it.copy(isSpeaking = false) }
@@ -976,25 +1351,18 @@ class EditorViewModel(
             emitStatus(if (ok) "Exported ${format.extension.uppercase()}" else "Export failed")
         }
     }
-
     fun shareDocument(format: ExportFormat, onIntentReady: (Intent) -> Unit) {
         viewModelScope.launch {
             val intent = repository.buildShareIntent(_uiState.value.document, format)
             onIntentReady(intent)
         }
     }
-
     fun printCurrentDocument(activityContext: android.content.Context) {
         PdfExportEngine.printDocument(activityContext, _uiState.value.document)
     }
 
-    fun clearStatusMessage() {
-        _uiState.update { it.copy(statusMessage = null) }
-    }
-
-    private fun emitStatus(msg: String) {
-        _uiState.update { it.copy(statusMessage = msg) }
-    }
+    fun clearStatusMessage() { _uiState.update { it.copy(statusMessage = null) } }
+    private fun emitStatus(msg: String) { _uiState.update { it.copy(statusMessage = msg) } }
 
     private fun activeParagraphOrFirst(): DocBlock.Paragraph? {
         val doc = _uiState.value.document
@@ -1008,9 +1376,7 @@ class EditorViewModel(
         val sel = _uiState.value.activeSelection
         val newSpans = RichTextHelper.toggleStyle(p.text.length, p.spans, sel, isOn, set)
         updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it }
-            )
+            doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it })
         }
     }
 
@@ -1019,18 +1385,14 @@ class EditorViewModel(
         val sel = _uiState.value.activeSelection
         val newSpans = RichTextHelper.applySpanStyle(p.text.length, p.spans, sel, transform)
         updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it }
-            )
+            doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it })
         }
     }
 
     private fun updateParagraph(transform: (DocBlock.Paragraph) -> DocBlock.Paragraph) {
         val p = activeParagraphOrFirst() ?: return
         updateDocument(forceUndo = true) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) transform(it) else it }
-            )
+            doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) transform(it) else it })
         }
     }
 
@@ -1044,6 +1406,7 @@ class EditorViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        pomodoroJob?.cancel()
         tts?.stop()
         tts?.shutdown()
         val finalDoc = _uiState.value.document
