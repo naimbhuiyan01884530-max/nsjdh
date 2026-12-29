@@ -412,12 +412,24 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.Equation -> {
-                    val eh = 48f
+                    val labelReserve = if (block.label.isNotBlank()) 42f else 16f
+                    val innerMaxW = (fullContentW - 24f - labelReserve).coerceAtLeast(80f)
+                    val eqContentH = com.example.ui.editor.measureMathEquationHeightPx(context, block.formula, innerMaxW, 13.5f, defaultInk)
+                    val eh = (eqContentH + 22f).coerceAtLeast(46f)
                     if (y + eh > bottomLimit) newPage()
                     val r = RectF(mLeft, y, mLeft + fullContentW, y + eh)
                     canvas.drawRoundRect(r, 8f, 8f, Paint().apply { color = Color.argb(18, 43, 87, 154) })
-                    val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 15f; textAlign = Paint.Align.CENTER; typeface = Typeface.SERIF }
-                    canvas.drawText(block.formula, r.centerX(), r.centerY() + 5f, fp)
+                    com.example.ui.editor.drawMathEquationOnCanvas(
+                        context = context,
+                        canvas = canvas,
+                        formula = block.formula,
+                        leftX = r.left + 12f,
+                        topY = r.top + (eh - eqContentH) / 2f,
+                        maxWidthPx = innerMaxW,
+                        inkColor = defaultInk,
+                        baseFontPx = 13.5f,
+                        centerHorizontally = !block.formula.contains('\n'),
+                    )
                     if (block.label.isNotBlank()) {
                         val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 10f; textAlign = Paint.Align.RIGHT }
                         canvas.drawText(block.label, r.right - 10f, r.centerY() + 4f, lp)

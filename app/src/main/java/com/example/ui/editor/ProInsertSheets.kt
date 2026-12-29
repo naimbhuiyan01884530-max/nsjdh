@@ -155,32 +155,220 @@ fun EquationBuilderDialog(
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
 ) {
-    var formula by remember { mutableStateOf(initial?.formula ?: "x = (-b ± √(b² - 4ac)) / 2a") }
+    var tfv by remember {
+        val initText = initial?.formula ?: "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"
+        mutableStateOf(
+            androidx.compose.ui.text.input.TextFieldValue(
+                text = initText,
+                selection = androidx.compose.ui.text.TextRange(initText.length),
+            )
+        )
+    }
     var label by remember { mutableStateOf(initial?.label ?: "(1)") }
-    val chips = listOf("²", "³", "√", "∑", "∫", "∏", "π", "α", "β", "θ", "Δ", "∞", "±", "≠", "≤", "≥", "≈", "→", "×", "÷")
+    var fracNum by remember { mutableStateOf("") }
+    var fracDen by remember { mutableStateOf("") }
+    var showFracHelper by remember { mutableStateOf(false) }
+
+    fun insertAtCursor(snippet: String) {
+        val text = tfv.text
+        val start = minOf(tfv.selection.start, tfv.selection.end).coerceIn(0, text.length)
+        val end = maxOf(tfv.selection.start, tfv.selection.end).coerceIn(start, text.length)
+        val updated = text.substring(0, start) + snippet + text.substring(end)
+        val newPos = start + snippet.length
+        tfv = androidx.compose.ui.text.input.TextFieldValue(
+            text = updated,
+            selection = androidx.compose.ui.text.TextRange(newPos),
+        )
+    }
+
+    val structures = listOf(
+        "লব/হর" to "\\frac{a}{b}",
+        "∑ Sum" to "\\sum_{i=1}^{n} ",
+        "∫ Int" to "\\int_{a}^{b} f(x) dx",
+        "∏ Prod" to "\\prod_{k=1}^{n} ",
+        "lim" to "\\lim_{x \\to 0} ",
+        "√ Root" to "\\sqrt{x}",
+        "ⁿ√" to "\\sqrt[3]{x}",
+        "d/dx" to "\\frac{d}{dx}",
+        "xⁿ" to "^{2}",
+        "xᵢ" to "_{i}",
+        "2×2 Mat" to "\\mat{a,b;c,d}",
+        "3×3 Mat" to "\\mat{1,0,0;0,1,0;0,0,1}",
+        "প্রশ্ন:" to "প্রশ্ন ১: মান নির্ণয় কর:\n",
+        "↵ Line" to "\n",
+    )
+
+    val templates = listOf(
+        "Quadratic" to "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+        "Integral" to "\\int_{0}^{1} \\frac{x^2 + 1}{x + 1} dx",
+        "Sum Series" to "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}",
+        "Limit" to "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1",
+        "Matrix" to "A = \\mat{2,-1;3,4}",
+        "বাংলা প্রশ্ন" to "প্রশ্ন ১: সমাধান কর:\n\\int_{0}^{\\pi} \\sin x dx = 2",
+    )
+
+    val symbols = listOf(
+        "α", "β", "γ", "θ", "λ", "μ", "π", "σ", "φ", "ω", "Δ", "Ω",
+        "±", "×", "÷", "≠", "≤", "≥", "≈", "∞", "∂", "∇", "∈", "∉",
+        "∪", "∩", "→", "⇒", "∠", "°", "∴", "∵",
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Equation") },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Equation Builder")
+                FilterChip(
+                    selected = showFracHelper,
+                    onClick = { showFracHelper = !showFracHelper },
+                    label = { Text("লব/হর", fontSize = 11.sp) },
+                )
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = formula, onValueChange = { formula = it }, label = { Text("Formula") }, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    chips.forEach { sym ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Live textbook preview box (matches exported PDF 1:1!)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                        MathEquationView(
+                            formula = tfv.text.ifBlank { "E = mc^2" },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSizeSp = 17f,
+                            centerHorizontally = !tfv.text.contains('\n'),
+                        )
+                    }
+                }
+
+                // Quick phone-friendly লব/হর fill-in helper
+                if (showFracHelper) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = fracNum,
+                            onValueChange = { fracNum = it },
+                            label = { Text("লব (Top)", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = fracDen,
+                            onValueChange = { fracDen = it },
+                            label = { Text("হর (Bottom)", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val n = fracNum.ifBlank { "a" }
+                            val d = fracDen.ifBlank { "b" }
+                            insertAtCursor("\\frac{$n}{$d}")
+                            fracNum = ""
+                            fracDen = ""
+                            showFracHelper = false
+                        },
+                        modifier = Modifier.align(Alignment.End),
+                    ) { Text("Insert লব/হর") }
+                }
+
+                OutlinedTextField(
+                    value = tfv,
+                    onValueChange = { tfv = it },
+                    label = { Text("Formula / Question") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Text("STRUCTURES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    structures.forEach { (chipLabel, code) ->
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.clickable { formula += sym },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.clickable { insertAtCursor(code) },
                         ) {
-                            Text(sym, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            Text(
+                                text = chipLabel,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            )
                         }
                     }
                 }
-                OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text("TEMPLATES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    templates.forEach { (name, tpl) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                tfv = androidx.compose.ui.text.input.TextFieldValue(
+                                    text = tpl,
+                                    selection = androidx.compose.ui.text.TextRange(tpl.length),
+                                )
+                            },
+                            label = { Text(name, fontSize = 11.5.sp) },
+                        )
+                    }
+                }
+
+                Text("SYMBOLS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    symbols.forEach { sym ->
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable { insertAtCursor(sym) },
+                        ) {
+                            Text(sym, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp))
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Number / Marks (e.g. (1) or [5])") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
-        confirmButton = { Button(onClick = { onSave(formula.trim(), label.trim()); onDismiss() }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            Button(onClick = { onSave(tfv.text.trim(), label.trim()); onDismiss() }) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
     )
 }
 

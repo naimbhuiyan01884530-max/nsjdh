@@ -6,15 +6,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -61,8 +64,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -136,52 +137,73 @@ fun LivePdfPreviewScreen(
             }
         } else {
             val file = pdfFile
-            LazyColumn(
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            val hScroll = rememberScrollState()
+            val pageAspect = (document.pageSetup.effWidthPt().toFloat() / document.pageSetup.effHeightPt().toFloat().coerceAtLeast(1f)).coerceIn(0.45f, 2.2f)
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, _, gestureZoom, _ ->
-                            zoom = (zoom * gestureZoom).coerceIn(0.8f, 2.5f)
-                        }
+                    .pinchZoomOnly { factor ->
+                        zoom = (zoom * factor).coerceIn(0.6f, 3.0f)
                     },
             ) {
-                if (file != null) {
-                    itemsIndexed((0 until pageCount).toList(), key = { _, p -> p }) { _, pageIdx ->
-                        var bmp by remember(file, pageIdx) { mutableStateOf<Bitmap?>(null) }
-                        LaunchedEffect(file, pageIdx) {
-                            bmp = PdfStudioEngine.renderPdfPageBitmap(file, pageIdx, maxWidthPx = 1120)
-                        }
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            val b = bmp
-                            if (b != null) {
-                                Image(
-                                    bitmap = b.asImageBitmap(),
-                                    contentDescription = "Page ${pageIdx + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer {
-                                            scaleX = zoom
-                                            scaleY = zoom
-                                        }
-                                        .shadow(3.dp, RoundedCornerShape(4.dp))
-                                        .background(Color.White),
-                                )
-                            } else {
-                                Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(Color.White), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                                }
+                val basePageW = (maxWidth - 28.dp).coerceIn(220.dp, 820.dp)
+                val scaledPageW = basePageW * zoom
+                val containerW = if (scaledPageW + 28.dp > maxWidth) scaledPageW + 28.dp else maxWidth
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .let { mod ->
+                            if (scaledPageW + 28.dp > maxWidth) mod.horizontalScroll(hScroll) else mod
+                        },
+                ) {
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(containerW),
+                ) {
+                    if (file != null) {
+                        itemsIndexed((0 until pageCount).toList(), key = { _, p -> p }) { _, pageIdx ->
+                            var bmp by remember(file, pageIdx) { mutableStateOf<Bitmap?>(null) }
+                            LaunchedEffect(file, pageIdx) {
+                                bmp = PdfStudioEngine.renderPdfPageBitmap(file, pageIdx, maxWidthPx = 1280)
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text("${pageIdx + 1} / $pageCount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(
+                                modifier = Modifier.width(scaledPageW),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                val b = bmp
+                                if (b != null) {
+                                    Image(
+                                        bitmap = b.asImageBitmap(),
+                                        contentDescription = "Page ${pageIdx + 1}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(b.width.toFloat() / b.height.coerceAtLeast(1))
+                                            .shadow(3.dp, RoundedCornerShape(4.dp))
+                                            .background(Color.White),
+                                    )
+                                } else {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(pageAspect)
+                                            .background(Color.White),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text("${pageIdx + 1} / $pageCount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
+                }
                 }
             }
         }

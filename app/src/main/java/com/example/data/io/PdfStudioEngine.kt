@@ -331,10 +331,18 @@ object PdfStudioEngine {
                     canvas.drawText(o.text.uppercase(), rect.centerX(), rect.centerY() + tp.textSize * 0.35f, tp)
                 }
                 OverlayKind.SIGNATURE, OverlayKind.IMAGE -> {
-                    val bmp = o.fileName?.let { ImageHelper.loadBitmapSyncForPdf(context, it, 900) }
+                    val bmp = o.fileName?.let { ImageHelper.loadBitmapSyncForPdf(context, it, 1200) }
                     if (bmp != null) {
-                        val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { this.alpha = alpha }
-                        canvas.drawBitmap(bmp, null, rect, p)
+                        val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
+                        val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
+                        val scale = minOf(rect.width() / bmpW, rect.height() / bmpH)
+                        val drawW = bmpW * scale
+                        val drawH = bmpH * scale
+                        val fitLeft = rect.centerX() - drawW / 2f
+                        val fitTop = rect.centerY() - drawH / 2f
+                        val dst = RectF(fitLeft, fitTop, fitLeft + drawW, fitTop + drawH)
+                        val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply { this.alpha = alpha }
+                        canvas.drawBitmap(bmp, null, dst, p)
                     }
                 }
             }

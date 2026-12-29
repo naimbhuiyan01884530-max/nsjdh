@@ -704,32 +704,53 @@ class EditorViewModel(
         fileName: String? = null,
         pageIndex: Int = _uiState.value.activePdfPageIndex,
     ) {
-        val maxZ = _uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0
-        val item = PageOverlayItem(
-            pageIndex = pageIndex,
-            kind = kind,
-            xFrac = 0.22f,
-            yFrac = 0.18f,
-            wFrac = when (kind) {
-                OverlayKind.LINE, OverlayKind.ARROW -> 0.42f
-                OverlayKind.STAMP -> 0.36f
-                OverlayKind.SIGNATURE -> 0.4f
-                OverlayKind.REDACTION -> 0.44f
-                else -> 0.34f
-            },
-            hFrac = when (kind) {
+        val doc = _uiState.value.document
+        val maxZ = doc.overlays.maxOfOrNull { it.zIndex } ?: 0
+        val setup = doc.pageSetup
+        val pageAspect = (setup.effWidthPt().toFloat() / setup.effHeightPt().toFloat().coerceAtLeast(1f)).coerceIn(0.4f, 2.5f)
+        val isMedia = kind == OverlayKind.IMAGE || kind == OverlayKind.SIGNATURE
+        val imgAspect = if (isMedia && fileName != null) {
+            ImageHelper.getImageAspectRatio(getApplication(), fileName)
+        } else null
+
+        var wFrac = when (kind) {
+            OverlayKind.LINE, OverlayKind.ARROW -> 0.42f
+            OverlayKind.STAMP -> 0.36f
+            OverlayKind.SIGNATURE -> 0.38f
+            OverlayKind.REDACTION -> 0.44f
+            OverlayKind.IMAGE -> 0.42f
+            else -> 0.34f
+        }
+        var hFrac = if (imgAspect != null) {
+            (wFrac * pageAspect / imgAspect).coerceIn(0.06f, 0.72f)
+        } else {
+            when (kind) {
                 OverlayKind.LINE -> 0.06f
                 OverlayKind.ARROW -> 0.08f
                 OverlayKind.STAMP -> 0.08f
                 OverlayKind.REDACTION -> 0.06f
                 OverlayKind.SIGNATURE -> 0.12f
                 else -> 0.13f
-            },
+            }
+        }
+        // If tall portrait image clamped height, narrow width to stay exact 1:1
+        if (imgAspect != null && hFrac >= 0.72f) {
+            wFrac = (hFrac * imgAspect / pageAspect).coerceIn(0.12f, 0.85f)
+        }
+
+        val item = PageOverlayItem(
+            pageIndex = pageIndex,
+            kind = kind,
+            xFrac = ((1f - wFrac) / 2f).coerceIn(0.05f, 0.65f),
+            yFrac = 0.16f,
+            wFrac = wFrac,
+            hFrac = hFrac,
             text = text,
             strokeArgb = strokeArgb,
             fillArgb = fillArgb,
             fileName = fileName,
             zIndex = maxZ + 1,
+            aspectLocked = isMedia,
         )
         updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + item) }
         _uiState.update { it.copy(selectedOverlayId = item.id, toolMode = EditorToolMode.TEXT) }
@@ -739,6 +760,40 @@ class EditorViewModel(
         updateDocument(recordUndo = true, forceUndo = false) { doc ->
             doc.copy(overlays = doc.overlays.map { if (it.id == item.id) item else it })
         }
+    }
+
+    fun updateOverlayCroppedImage(id: String, newFileName: String, imgAspectRatio: Float) {
+        val setup = _uiState.value.document.pageSetup
+        val pageAspect = (setup.effWidthPt().toFloat() / setup.effHeightPt().toFloat().coerceAtLeast(1f)).coerceIn(0.4f, 2.5f)
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(overlays = doc.overlays.map { o ->
+                if (o.id != id) o else {
+                    val cx = o.xFrac + o.wFrac / 2f
+                    val cy = o.yFrac + o.hFrac / 2f
+                    var nw = o.wFrac
+                    var nh = (nw * pageAspect / imgAspectRatio.coerceIn(0.15f, 8f)).coerceIn(0.05f, 0.88f)
+                    if (nh >= 0.88f) nw = (nh * imgAspectRatio / pageAspect).coerceIn(0.08f, 0.9f)
+                    o.copy(
+                        fileName = newFileName,
+                        wFrac = nw,
+                        hFrac = nh,
+                        xFrac = (cx - nw / 2f).coerceIn(0f, (1f - nw).coerceAtLeast(0f)),
+                        yFrac = (cy - nh / 2f).coerceIn(0f, (1f - nh).coerceAtLeast(0f)),
+                        aspectLocked = true,
+                    )
+                }
+            })
+        }
+        emitStatus("Image cropped")
+    }
+
+    fun updateImageBlockCropped(blockId: String, newFileName: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Image) b.copy(fileName = newFileName, rotationDeg = 0) else b
+            })
+        }
+        emitStatus("Image cropped")
     }
 
     fun deleteOverlay(id: String) {

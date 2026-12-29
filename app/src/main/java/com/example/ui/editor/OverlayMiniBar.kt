@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.CenterFocusWeak
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flip
@@ -102,6 +103,7 @@ fun OverlayActionMiniBar(
     onNudge: (dx: Float, dy: Float) -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
+    onCrop: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
@@ -148,6 +150,9 @@ fun OverlayActionMiniBar(
 
                 if (hasEditableText) {
                     MiniBarButton(Icons.Outlined.Edit, s.edit) { showTextEditor = true }
+                }
+                if (item.kind == OverlayKind.IMAGE && item.fileName != null && onCrop != null) {
+                    MiniBarButton(Icons.Outlined.Crop, "Crop", onClick = onCrop)
                 }
                 MiniBarButton(Icons.Outlined.ContentCopy, s.duplicate, onClick = onDuplicate)
                 MiniBarButton(

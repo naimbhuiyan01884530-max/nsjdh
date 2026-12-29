@@ -98,6 +98,29 @@ object ImageHelper {
         }.getOrNull()
     }
 
+    fun getImageAspectRatio(context: Context, fileName: String): Float? {
+        val file = getMediaFile(context, fileName)
+        if (!file.exists()) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                bounds.outWidth.toFloat() / bounds.outHeight.toFloat()
+            } else null
+        }.getOrNull()
+    }
+
+    suspend fun saveBitmapAsJpeg(context: Context, bitmap: Bitmap, prefix: String = "crop", quality: Int = 90): String =
+        withContext(Dispatchers.IO) {
+            val fileName = "${prefix}_${UUID.randomUUID().toString().take(10)}.jpg"
+            val outFile = File(mediaDir(context), fileName)
+            FileOutputStream(outFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            }
+            memoryCache.put(fileName, bitmap)
+            fileName
+        }
+
     private fun calculateInSampleSize(width: Int, height: Int, reqW: Int, reqH: Int): Int {
         var inSampleSize = 1
         if (height > reqH || width > reqW) {

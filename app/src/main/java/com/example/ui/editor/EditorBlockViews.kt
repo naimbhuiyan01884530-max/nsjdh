@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.BorderOuter
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.outlined.Functions
@@ -233,22 +234,13 @@ fun ParagraphBlockItem(
             )
         }
 
-        val activeRailAlpha by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (isActive) 1f else 0f,
-            animationSpec = androidx.compose.animation.core.spring(
-                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-            ),
-            label = "active_rail_alpha",
-        )
         if (isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT) {
             Box(
                 modifier = Modifier
                     .width(2.5.dp)
                     .height(22.dp)
                     .padding(top = 2.dp)
-                    .alpha(activeRailAlpha)
-                    .background(if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+                    .background(if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.78f), RoundedCornerShape(2.dp))
             )
             Spacer(Modifier.width(5.dp))
         }
@@ -509,6 +501,7 @@ fun ImageBlockItem(
     onToggleBorder: () -> Unit,
     onFloatAsOverlay: () -> Unit,
     onDelete: () -> Unit,
+    onCrop: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var rawBitmap by remember(block.fileName) { mutableStateOf<Bitmap?>(null) }
@@ -577,6 +570,7 @@ fun ImageBlockItem(
                         IconButton(onClick = { onAlignChange(DocAlign.LEFT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, "Left", modifier = Modifier.size(18.dp)) }
                         IconButton(onClick = { onAlignChange(DocAlign.CENTER) }) { Icon(Icons.Outlined.FormatAlignCenter, "Center", modifier = Modifier.size(18.dp)) }
                         IconButton(onClick = { onAlignChange(DocAlign.RIGHT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignRight, "Right", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = onCrop) { Icon(Icons.Outlined.Crop, "Crop", modifier = Modifier.size(18.dp)) }
                         IconButton(onClick = onRotate90) { Icon(Icons.Outlined.RotateRight, "Rotate", modifier = Modifier.size(18.dp)) }
                         IconButton(onClick = onToggleBorder) { Icon(Icons.Outlined.BorderOuter, "Border", modifier = Modifier.size(18.dp)) }
                         IconButton(onClick = onFloatAsOverlay) { Icon(Icons.Outlined.OpenInFull, "Float overlay", modifier = Modifier.size(18.dp)) }

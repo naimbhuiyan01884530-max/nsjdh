@@ -31,19 +31,26 @@ object RichTextHelper {
     ): AnnotatedString {
         val text = block.text
         if (text.isEmpty()) return AnnotatedString("")
+        val hasBlockMatch = matches.any { it.blockId == block.id }
+        val needsFallbackScan = text.any { it.code >= 0x0370 }
+        if (block.spans.isEmpty() && !hasBlockMatch && !needsFallbackScan) {
+            return AnnotatedString(text)
+        }
         return buildAnnotatedString {
             append(text)
             val baseSpec = resolveFontSpec(block.defaultFontFamily)
-            // Apply automatic bundled Bengali & Math fallback for runs where primary font lacks glyphs
-            if (!baseSpec.supportsBengali) {
+            // Apply automatic bundled Bengali & Math fallback only when non-ASCII glyphs are present
+            if (!baseSpec.supportsBengali && needsFallbackScan) {
                 var i = 0
                 val bnFamily = bengaliFallbackFor(block.defaultFontFamily)
+                val checkMathFallback = baseSpec.category == com.example.ui.theme.FontCategory.HANDWRITING
                 while (i < text.length) {
-                    if (isBengaliChar(text[i])) {
+                    val ch = text[i]
+                    if (isBengaliChar(ch)) {
                         val s = i
                         while (i < text.length && (isBengaliChar(text[i]) || text[i] == '\u200C' || text[i] == '\u200D')) i++
                         addStyle(SpanStyle(fontFamily = bnFamily), s, i)
-                    } else if (isMathSymbolChar(text[i]) && baseSpec.category == com.example.ui.theme.FontCategory.HANDWRITING) {
+                    } else if (checkMathFallback && isMathSymbolChar(ch)) {
                         val s = i
                         while (i < text.length && isMathSymbolChar(text[i])) i++
                         addStyle(SpanStyle(fontFamily = InterFontFamily), s, i)

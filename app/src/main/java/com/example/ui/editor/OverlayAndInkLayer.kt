@@ -402,23 +402,40 @@ private fun OverlayItemBox(
             CornerHandle.BL -> {
                 val maxDx = nw - minW
                 val effDx = dxf.coerceIn(-nx, maxDx)
+                val rightEdge = nx + nw
                 nx += effDx; nw -= effDx
-                nh = if (latestItem.aspectLocked) (nw / aspect).coerceIn(minH, 1f - ny) else (nh + dyf).coerceIn(minH, 1f - ny)
+                if (latestItem.aspectLocked) {
+                    nh = (nw / aspect).coerceIn(minH, 1f - ny)
+                    nw = (nh * aspect).coerceIn(minW, rightEdge)
+                    nx = (rightEdge - nw).coerceAtLeast(0f)
+                } else {
+                    nh = (nh + dyf).coerceIn(minH, 1f - ny)
+                }
             }
             CornerHandle.TR -> {
                 val maxDy = nh - minH
                 val effDy = dyf.coerceIn(-ny, maxDy)
+                val bottomEdge = ny + nh
                 ny += effDy; nh -= effDy
-                nw = if (latestItem.aspectLocked) (nh * aspect).coerceIn(minW, 1f - nx) else (nw + dxf).coerceIn(minW, 1f - nx)
+                if (latestItem.aspectLocked) {
+                    nw = (nh * aspect).coerceIn(minW, 1f - nx)
+                    nh = (nw / aspect).coerceIn(minH, bottomEdge)
+                    ny = (bottomEdge - nh).coerceAtLeast(0f)
+                } else {
+                    nw = (nw + dxf).coerceIn(minW, 1f - nx)
+                }
             }
             CornerHandle.TL -> {
+                val rightEdge = nx + nw
+                val bottomEdge = ny + nh
                 val effDx = dxf.coerceIn(-nx, nw - minW)
                 val effDy = dyf.coerceIn(-ny, nh - minH)
                 nx += effDx; nw -= effDx
                 if (latestItem.aspectLocked) {
-                    val targetH = (nw / aspect).coerceIn(minH, 0.96f)
-                    ny = (ny + (nh - targetH)).coerceIn(0f, 1f - targetH)
-                    nh = targetH
+                    nh = (nw / aspect).coerceIn(minH, bottomEdge)
+                    nw = (nh * aspect).coerceIn(minW, rightEdge)
+                    nx = (rightEdge - nw).coerceAtLeast(0f)
+                    ny = (bottomEdge - nh).coerceAtLeast(0f)
                 } else {
                     ny += effDy; nh -= effDy
                 }

@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -419,9 +421,11 @@ private fun HomeRibbonContent(state: EditorUiState, viewModel: EditorViewModel, 
         }
     }
     if (fontSearch.isBlank() && selectedFontCat == FontCategory.ALL && state.recentFonts.isNotEmpty()) {
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("★", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-            state.recentFonts.forEach { font ->
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            item(key = "recent_star") {
+                Text("★", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+            }
+            items(state.recentFonts, key = { "rec_$it" }) { font ->
                 FilterChip(
                     selected = currentFont == font,
                     onClick = { viewModel.setFontFamily(font) },
@@ -430,8 +434,8 @@ private fun HomeRibbonContent(state: EditorUiState, viewModel: EditorViewModel, 
             }
         }
     }
-    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        filteredFonts.forEach { spec ->
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(filteredFonts, key = { it.key }) { spec ->
             val previewLabel = if (spec.supportsBengali) "${spec.key} অআ" else spec.key
             FilterChip(
                 selected = currentFont == spec.key,

@@ -166,6 +166,8 @@ fun EditorScreen(
     var showCommands by remember { mutableStateOf(false) }
     var showPinLock by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
+    var cropOverlayTarget by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
+    var cropBlockTarget by remember { mutableStateOf<DocBlock.Image?>(null) }
     val pageScrollState = rememberScrollState()
     val pageHScrollState = rememberScrollState()
 
@@ -513,7 +515,12 @@ fun EditorScreen(
                 LazyColumn(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pinchZoomOnly(enabled = state.toolMode != EditorToolMode.INK) { factor ->
+                            viewModel.setZoom((state.zoomPercent * factor).coerceIn(0.5f, 2.0f))
+                        },
                 ) {
                     itemsIndexed(transforms) { pageIdx, tx ->
                         var pageBmp by remember(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) { mutableStateOf<Bitmap?>(null) }
@@ -559,7 +566,10 @@ fun EditorScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .background(extraColors.deskBackground),
+                            .background(extraColors.deskBackground)
+                            .pinchZoomOnly(enabled = state.toolMode != EditorToolMode.INK) { factor ->
+                                viewModel.setZoom((state.zoomPercent * factor).coerceIn(0.5f, 2.0f))
+                            },
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         val baseWidthDp = (maxWidth - 20.dp).coerceIn(220.dp, 720.dp)
@@ -687,6 +697,7 @@ fun EditorScreen(
                                                     onToggleBorder = { viewModel.toggleImageBorder(block.id) },
                                                     onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
                                                     onDelete = { viewModel.deleteBlock(block.id) },
+                                                    onCrop = { cropBlockTarget = block },
                                                 )
                                                 is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                                 is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -817,6 +828,7 @@ fun EditorScreen(
                                         onToggleBorder = { viewModel.toggleImageBorder(block.id) },
                                         onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
                                         onDelete = { viewModel.deleteBlock(block.id) },
+                                        onCrop = { cropBlockTarget = block },
                                     )
                                     is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -844,7 +856,9 @@ fun EditorScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Floating Contextual Mini-Bar for Selected Overlay
-                val selectedOverlay = state.document.overlays.firstOrNull { it.id == state.selectedOverlayId }
+                val selectedOverlay = remember(state.document.overlays, state.selectedOverlayId) {
+                    state.document.overlays.firstOrNull { it.id == state.selectedOverlayId }
+                }
                 if (selectedOverlay != null && state.viewMode != EditorViewMode.READING) {
                     OverlayActionMiniBar(
                         item = selectedOverlay,
@@ -856,6 +870,9 @@ fun EditorScreen(
                         onNudge = { dx, dy -> viewModel.nudgeOverlay(selectedOverlay.id, dx, dy) },
                         onDelete = { viewModel.deleteOverlay(selectedOverlay.id) },
                         onClose = { viewModel.selectOverlay(null) },
+                        onCrop = if (selectedOverlay.kind == com.example.data.model.OverlayKind.IMAGE && selectedOverlay.fileName != null) {
+                            { cropOverlayTarget = selectedOverlay }
+                        } else null,
                     )
                 }
 
@@ -953,6 +970,31 @@ fun EditorScreen(
             onBringForward = viewModel::bringOverlayForward,
             onDelete = viewModel::deleteOverlay,
             onDismiss = { showLayers = false },
+        )
+    }
+
+    cropOverlayTarget?.let { ov ->
+        ov.fileName?.let { fn ->
+            ImageCropDialog(
+                fileName = fn,
+                initialRotationDeg = 0f,
+                onDismiss = { cropOverlayTarget = null },
+                onCropped = { newFile, ratio ->
+                    viewModel.updateOverlayCroppedImage(ov.id, newFile, ratio)
+                    cropOverlayTarget = null
+                },
+            )
+        }
+    }
+    cropBlockTarget?.let { img ->
+        ImageCropDialog(
+            fileName = img.fileName,
+            initialRotationDeg = img.rotationDeg.toFloat(),
+            onDismiss = { cropBlockTarget = null },
+            onCropped = { newFile, _ ->
+                viewModel.updateImageBlockCropped(img.id, newFile)
+                cropBlockTarget = null
+            },
         )
     }
 

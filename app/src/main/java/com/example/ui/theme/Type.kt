@@ -73,6 +73,8 @@ val DocFontSpecs: List<DocFontSpec> = listOf(
 )
 
 val AvailableDocFonts: List<String> = DocFontSpecs.map { it.key }
+private val DocFontSpecMap: Map<String, DocFontSpec> = DocFontSpecs.associateBy { it.key }
+private val DefaultInterFontSpec: DocFontSpec = DocFontSpecMap.getValue("Inter")
 
 private val FontFamilyCache: MutableMap<String, FontFamily> = mutableMapOf()
 private val AndroidTypefaceCache: MutableMap<String, Typeface> = mutableMapOf()
@@ -89,8 +91,7 @@ val NotoSansBengaliFontFamily: FontFamily = makeFamily(R.font.noto_sans_bengali)
 val NotoSerifBengaliFontFamily: FontFamily = makeFamily(R.font.noto_serif_bengali)
 val JetBrainsMonoFontFamily: FontFamily = makeFamily(R.font.jetbrains_mono)
 
-fun resolveFontSpec(key: String): DocFontSpec =
-    DocFontSpecs.firstOrNull { it.key == key } ?: DocFontSpecs.first { it.key == "Inter" }
+fun resolveFontSpec(key: String): DocFontSpec = DocFontSpecMap[key] ?: DefaultInterFontSpec
 
 fun resolveFontFamily(key: String): FontFamily = FontFamilyCache.getOrPut(key) {
     when (key) {

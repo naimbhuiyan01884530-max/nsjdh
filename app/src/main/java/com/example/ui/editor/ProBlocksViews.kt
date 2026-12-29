@@ -296,13 +296,12 @@ fun EquationBlockItem(
             .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) primary else primary.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
             .clickable(onClick = onSelect),
     ) {
-        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = block.formula,
-                fontFamily = FontFamily.Serif,
-                fontSize = 18.sp,
+        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            MathEquationView(
+                formula = block.formula,
                 color = inkColor,
-                textAlign = TextAlign.Center,
+                fontSizeSp = 17.5f,
+                centerHorizontally = !block.formula.contains('\n'),
                 modifier = Modifier.weight(1f),
             )
             if (block.label.isNotBlank()) {
