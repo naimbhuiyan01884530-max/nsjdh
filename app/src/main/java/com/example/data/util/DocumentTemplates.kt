@@ -24,8 +24,9 @@ object DocumentTemplates {
         kind: TemplateKind,
         defaultFont: String = "Inter",
         defaultPageSize: PageSizePreset = PageSizePreset.A4,
+        customPageSetup: PageSetup? = null,
     ): WordDocument {
-        val setup = PageSetup(pageSize = defaultPageSize)
+        val setup = customPageSetup ?: PageSetup(pageSize = defaultPageSize)
         return when (kind) {
             TemplateKind.BLANK -> WordDocument(
                 title = "Untitled",

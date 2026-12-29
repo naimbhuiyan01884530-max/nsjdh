@@ -99,6 +99,9 @@ enum class PageSizePreset(val label: String, val widthPt: Int, val heightPt: Int
     LEGAL("Legal", 612, 1008),
     A5("A5", 420, 595),
     B5("B5", 499, 709),
+    EXECUTIVE("Executive", 522, 756),
+    TABLOID("Tabloid", 792, 1224),
+    A3("A3", 842, 1191),
 }
 
 enum class PageOrientation(val label: String) {
@@ -281,6 +284,9 @@ data class PageOverlayItem(
     val fileName: String? = null,
     val zIndex: Int = 0,
     val locked: Boolean = false,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val aspectLocked: Boolean = false,
 )
 
 data class PdfPageTransform(
@@ -325,6 +331,7 @@ sealed class DocBlock {
         val shadingColorArgb: Int? = null,
         val borderStyle: ParagraphBorderStyle = ParagraphBorderStyle.NONE,
         val dropCap: Boolean = false,
+        val locked: Boolean = false,
     ) : DocBlock()
 
     data class Table(
@@ -445,6 +452,7 @@ data class PageSetup(
     val showGridlines: Boolean = false,
     val showLineNumbers: Boolean = false,
     val twoColumnHint: Boolean = false,
+    val snapEnabled: Boolean = true,
 ) {
     fun effWidthPt(): Int {
         val base = if (useCustomSize) customWidthPt.coerceIn(280, 1200) else pageSize.widthPt

@@ -72,8 +72,9 @@ class DocumentRepository(
         defaultFont: String,
         defaultPageSize: PageSizePreset,
         folderId: String? = null,
+        customPageSetup: com.example.data.model.PageSetup? = null,
     ): WordDocument = withContext(Dispatchers.IO) {
-        val doc = DocumentTemplates.create(kind, defaultFont, defaultPageSize)
+        val doc = DocumentTemplates.create(kind, defaultFont, defaultPageSize, customPageSetup)
         saveDocument(doc, folderId = folderId)
         doc
     }

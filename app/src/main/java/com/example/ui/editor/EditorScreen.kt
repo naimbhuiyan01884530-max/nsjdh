@@ -13,8 +13,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,12 +26,17 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,10 +46,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
@@ -80,8 +91,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -154,6 +165,9 @@ fun EditorScreen(
     var showExport by remember { mutableStateOf(false) }
     var showCommands by remember { mutableStateOf(false) }
     var showPinLock by remember { mutableStateOf(false) }
+    var showLayers by remember { mutableStateOf(false) }
+    val pageScrollState = rememberScrollState()
+    val pageHScrollState = rememberScrollState()
 
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
     var pendingSplitIndices by remember { mutableStateOf<List<Int>?>(null) }
@@ -242,8 +256,25 @@ fun EditorScreen(
     LaunchedEffect(state.scrollToBlockEvent) {
         val event = state.scrollToBlockEvent
         if (event != null) {
-            listState.animateScrollToItem(event.second.coerceAtLeast(0))
+            if (state.viewMode == EditorViewMode.MOBILE) {
+                listState.animateScrollToItem(event.second.coerceAtLeast(0))
+            } else {
+                val frac = (event.second.toFloat() / state.document.blocks.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                pageScrollState.animateScrollTo((frac * pageScrollState.maxValue).toInt())
+            }
             viewModel.consumeScrollEvent()
+        }
+    }
+
+    // Auto-scroll gently to active cursor block when ribbon expands/collapses
+    LaunchedEffect(state.ribbonExpanded) {
+        if (state.ribbonExpanded && state.activeBlockId != null) {
+            val idx = state.document.blocks.indexOfFirst { it.id == state.activeBlockId }
+            if (idx >= 0) {
+                if (state.viewMode == EditorViewMode.MOBILE) {
+                    listState.animateScrollToItem(idx)
+                }
+            }
         }
     }
 
@@ -294,7 +325,7 @@ fun EditorScreen(
         state.document.sourcePdfFile?.let { PdfStudioEngine.getPdfFile(context, it) }
     }
 
-    val commands = remember(s, isPdfMode) {
+    val commands = remember(s, isPdfMode, state.toolMode) {
         buildList {
             add(CommandEntry(s.preview, s.tabView) { viewModel.setShowPreviewScreen(true) })
             add(CommandEntry(s.inkMode, s.tabDraw) { viewModel.setToolMode(if (state.toolMode == EditorToolMode.INK) EditorToolMode.TEXT else EditorToolMode.INK) })
@@ -369,7 +400,7 @@ fun EditorScreen(
                             )
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "${state.stats.words}w • p.${state.stats.estimatedPages} • ${if (state.isSaving) "…" else state.lastSavedLabel}",
+                                    text = "${setup.pageSize.label} • ${state.stats.words}w • p.${state.stats.estimatedPages} • ${if (state.isSaving) "…" else state.lastSavedLabel}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -506,6 +537,7 @@ fun EditorScreen(
                                     inkStrokes = state.document.inkStrokes,
                                     overlays = state.document.overlays,
                                     selectedOverlayId = state.selectedOverlayId,
+                                    snapEnabled = setup.snapEnabled,
                                     activeInkTool = state.activeInkTool,
                                     activeInkColor = state.activeInkColor,
                                     activeInkWidth = state.activeInkWidth,
@@ -514,7 +546,6 @@ fun EditorScreen(
                                     onEraseAt = { pt -> viewModel.eraseStrokeAt(pageIdx, pt) },
                                     onSelectOverlay = { id -> viewModel.setActivePdfPageIndex(pageIdx); viewModel.selectOverlay(id) },
                                     onUpdateOverlay = viewModel::updateOverlay,
-                                    onDeleteOverlay = viewModel::deleteOverlay,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -522,220 +553,407 @@ fun EditorScreen(
                     }
                 }
             } else {
-                // Rich Word Dual-Layer Canvas
-                val outerPadding = if (state.viewMode == EditorViewMode.PRINT) 12.dp else 0.dp
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = outerPadding),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Surface(
-                        color = pagePaper,
-                        shape = RoundedCornerShape(if (state.viewMode == EditorViewMode.PRINT) 6.dp else 0.dp),
+                // True 1:1 WYSIWYG Fixed-Ratio Page Canvas (Matches PDF Preview!)
+                if (state.viewMode == EditorViewMode.PRINT) {
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 760.dp)
-                            .padding(vertical = if (state.viewMode == EditorViewMode.PRINT) 10.dp else 0.dp)
-                            .let { if (state.viewMode == EditorViewMode.PRINT) it.shadow(2.dp, RoundedCornerShape(6.dp)) else it },
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(extraColors.deskBackground),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            StationeryAndBorderBackground(
-                                stationery = setup.stationery,
-                                borderStyle = setup.pageBorderStyle,
-                                borderColor = Color(setup.pageBorderColorArgb),
-                                borderWidthDp = setup.pageBorderWidthPt,
-                                showGridlines = setup.showGridlines,
-                                isDarkPaper = paperIsDark,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        val baseWidthDp = (maxWidth - 20.dp).coerceIn(220.dp, 720.dp)
+                        val pageWidthDp = (baseWidthDp * state.zoomPercent).coerceIn(180.dp, 1440.dp)
+                        val effW = setup.effWidthPt().toFloat().coerceAtLeast(100f)
+                        val effH = setup.effHeightPt().toFloat().coerceAtLeast(100f)
+                        val pageHeightDp = pageWidthDp * (effH / effW)
+                        val ptScale = pageWidthDp.value / effW
 
-                            if (setup.watermarkText.isNotBlank()) {
-                                val wmColor = inkColor.copy(alpha = setup.watermarkOpacity.coerceIn(0.03f, 0.3f))
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(setup.watermarkText.uppercase(), fontSize = 36.sp, fontWeight = FontWeight.Bold, color = wmColor, letterSpacing = 5.sp)
+                        val mTopDp = (setup.effTopPt() * ptScale).dp
+                        val mBottomDp = (setup.effBottomPt() * ptScale).dp
+                        val mLeftDp = (setup.effLeftPt() * ptScale).dp
+                        val mRightDp = (setup.effRightPt() * ptScale).dp
+                        val mLeftFrac = (setup.effLeftPt() / effW).coerceIn(0.02f, 0.3f)
+                        val mRightFrac = ((effW - setup.effRightPt()) / effW).coerceIn(0.7f, 0.98f)
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(pageScrollState, enabled = state.toolMode != EditorToolMode.INK)
+                                .let { mod ->
+                                    if (pageWidthDp > maxWidth) mod.horizontalScroll(pageHScrollState, enabled = state.toolMode != EditorToolMode.INK)
+                                    else mod
                                 }
-                            }
-
-                            LazyColumn(
-                                state = listState,
-                                userScrollEnabled = state.toolMode != EditorToolMode.INK,
-                                contentPadding = PaddingValues(start = pageMarginDp, end = pageMarginDp, top = 18.dp, bottom = 96.dp),
-                                modifier = Modifier.fillMaxSize(),
+                                .padding(horizontal = 10.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Surface(
+                                color = pagePaper,
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .width(pageWidthDp)
+                                    .heightIn(min = pageHeightDp)
+                                    .shadow(4.dp, RoundedCornerShape(4.dp)),
                             ) {
-                                if (setup.headerText.isNotBlank() && state.viewMode == EditorViewMode.PRINT) {
-                                    item(key = "__header__") {
-                                        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                                            Text(setup.headerText, style = MaterialTheme.typography.labelSmall, color = mutedInk.copy(alpha = 0.75f))
-                                            Spacer(Modifier.height(4.dp))
-                                            HorizontalDivider(thickness = 0.5.dp, color = mutedInk.copy(alpha = 0.25f))
+                                Box(modifier = Modifier.fillMaxWidth().heightIn(min = pageHeightDp)) {
+                                    // Fixed-ratio page decorations (Stationery, Border, Gridlines)
+                                    StationeryAndBorderBackground(
+                                        stationery = setup.stationery,
+                                        borderStyle = setup.pageBorderStyle,
+                                        borderColor = Color(setup.pageBorderColorArgb),
+                                        borderWidthDp = setup.pageBorderWidthPt,
+                                        showGridlines = setup.showGridlines,
+                                        isDarkPaper = paperIsDark,
+                                        modifier = Modifier.matchParentSize(),
+                                    )
+
+                                    // True Rotated Watermark matching PDF Export
+                                    if (setup.watermarkText.isNotBlank()) {
+                                        val wmColor = inkColor.copy(alpha = setup.watermarkOpacity.coerceIn(0.03f, 0.3f))
+                                        Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = setup.watermarkText.uppercase(),
+                                                fontSize = (36f * ptScale).coerceIn(14f, 68f).sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = wmColor,
+                                                letterSpacing = 4.sp,
+                                                modifier = Modifier.graphicsLayer { rotationZ = setup.watermarkAngleDeg },
+                                            )
                                         }
                                     }
-                                }
 
-                                itemsIndexed(
-                                    items = state.document.blocks,
-                                    key = { _, b -> b.id },
-                                    contentType = { _, b -> b::class.simpleName },
-                                ) { idx, block ->
-                                    val isAct = state.activeBlockId == block.id
-                                    val selectBlk = { viewModel.onBlockFocused(block.id, TextRange.Zero) }
-                                    when (block) {
-                                        is DocBlock.Paragraph -> ParagraphBlockItem(
-                                            block = block,
-                                            numberIndex = listNumbers[idx],
-                                            lineNumber = lineNumbers[idx],
-                                            showLineNumbers = setup.showLineNumbers,
-                                            dimmed = state.focusMode && !isAct,
-                                            inkColor = inkColor,
-                                            mutedInkColor = mutedInk,
-                                            zoomScale = state.zoomPercent,
-                                            matches = state.findMatches,
-                                            activeMatch = activeMatch,
-                                            requestFocus = state.focusBlockId == block.id,
-                                            isFirstBlock = idx == 0,
-                                            onFocusConsumed = viewModel::consumeFocusRequest,
-                                            onFocused = { sel -> viewModel.onBlockFocused(block.id, sel) },
-                                            onTextChange = { text, sel -> viewModel.onParagraphTextChange(block.id, text, sel) },
-                                            onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
-                                            onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
-                                        )
-                                        is DocBlock.Table -> TableBlockItem(
-                                            block = block, isActive = isAct, inkColor = inkColor, zoomScale = state.zoomPercent,
-                                            onSelect = selectBlk,
-                                            onCellChange = { r, c, t -> viewModel.updateTableCell(block.id, r, c, t) },
-                                            onAddRow = { viewModel.addTableRow(block.id) },
-                                            onDuplicateRow = { viewModel.duplicateLastTableRow(block.id) },
-                                            onAddCol = { viewModel.addTableColumn(block.id) },
-                                            onRemoveRow = { viewModel.removeTableRow(block.id) },
-                                            onRemoveCol = { viewModel.removeTableColumn(block.id) },
-                                            onSortCol = { col, asc -> viewModel.sortTable(block.id, col, asc) },
-                                            onAddAutoSum = { viewModel.addAutoSumRow(block.id) },
-                                            onCycleStyle = { viewModel.cycleTableStyle(block.id) },
-                                            onMoveUp = { viewModel.moveBlockUp(block.id) },
-                                            onMoveDown = { viewModel.moveBlockDown(block.id) },
-                                            onDelete = { viewModel.deleteBlock(block.id) },
-                                        )
-                                        is DocBlock.Image -> ImageBlockItem(
-                                            block = block, isActive = isAct, mutedInkColor = mutedInk, onSelect = selectBlk,
-                                            onWidthChange = { viewModel.updateImageWidth(block.id, it) },
-                                            onCaptionChange = { viewModel.updateImageCaption(block.id, it) },
-                                            onAlignChange = { viewModel.updateImageAlign(block.id, it) },
-                                            onFilterChange = { viewModel.updateImageFilter(block.id, it) },
-                                            onRotate90 = { viewModel.rotateImage90(block.id) },
-                                            onToggleBorder = { viewModel.toggleImageBorder(block.id) },
-                                            onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
-                                            onDelete = { viewModel.deleteBlock(block.id) },
-                                        )
-                                        is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.Chart -> ChartBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.Diagram -> DiagramBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
-                                        is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
-                                    }
-                                }
+                                    // Proportional-Margin Document Content Column (Zero nested scroll glitches!)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = pageHeightDp)
+                                            .padding(start = mLeftDp, end = mRightDp, top = mTopDp, bottom = mBottomDp),
+                                    ) {
+                                        if (setup.headerText.isNotBlank()) {
+                                            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                                Text(setup.headerText, fontSize = (9.5f * ptScale).coerceIn(7f, 16f).sp, color = mutedInk.copy(alpha = 0.8f))
+                                                Spacer(Modifier.height(3.dp))
+                                                HorizontalDivider(thickness = 0.5.dp, color = mutedInk.copy(alpha = 0.28f))
+                                            }
+                                        }
 
-                                if (state.document.footnotes.isNotEmpty()) {
-                                    item(key = "__footnotes__") {
-                                        Column(modifier = Modifier.fillMaxWidth().padding(top = 18.dp)) {
-                                            HorizontalDivider(thickness = 0.6.dp, color = mutedInk.copy(alpha = 0.4f), modifier = Modifier.fillMaxWidth(0.45f))
-                                            Spacer(Modifier.height(4.dp))
-                                            state.document.footnotes.forEach { fn ->
-                                                Text(
-                                                    text = "${if (fn.isEndnote) "[e${fn.index}]" else "[${fn.index}]"} ${fn.text}",
-                                                    fontSize = 11.sp, color = mutedInk, modifier = Modifier.padding(vertical = 1.dp),
+                                        state.document.blocks.forEachIndexed { idx, block ->
+                                            val isAct = state.activeBlockId == block.id
+                                            val selectBlk = { viewModel.onBlockFocused(block.id, TextRange.Zero) }
+                                            when (block) {
+                                                is DocBlock.Paragraph -> ParagraphBlockItem(
+                                                    block = block,
+                                                    numberIndex = listNumbers[idx],
+                                                    lineNumber = lineNumbers[idx],
+                                                    showLineNumbers = setup.showLineNumbers,
+                                                    dimmed = state.focusMode && !isAct,
+                                                    inkColor = inkColor,
+                                                    mutedInkColor = mutedInk,
+                                                    zoomScale = ptScale,
+                                                    matches = state.findMatches,
+                                                    activeMatch = activeMatch,
+                                                    requestFocus = state.focusBlockId == block.id,
+                                                    isFirstBlock = idx == 0,
+                                                    onFocusConsumed = viewModel::consumeFocusRequest,
+                                                    onFocused = { sel -> viewModel.onBlockFocused(block.id, sel) },
+                                                    onTextChange = { text, sel -> viewModel.onParagraphTextChange(block.id, text, sel) },
+                                                    onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
+                                                    onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
+                                                    isActive = isAct,
                                                 )
+                                                is DocBlock.Table -> TableBlockItem(
+                                                    block = block, isActive = isAct, inkColor = inkColor, zoomScale = ptScale.coerceIn(0.6f, 1.5f),
+                                                    onSelect = selectBlk,
+                                                    onCellChange = { r, c, t -> viewModel.updateTableCell(block.id, r, c, t) },
+                                                    onAddRow = { viewModel.addTableRow(block.id) },
+                                                    onDuplicateRow = { viewModel.duplicateLastTableRow(block.id) },
+                                                    onAddCol = { viewModel.addTableColumn(block.id) },
+                                                    onRemoveRow = { viewModel.removeTableRow(block.id) },
+                                                    onRemoveCol = { viewModel.removeTableColumn(block.id) },
+                                                    onSortCol = { col, asc -> viewModel.sortTable(block.id, col, asc) },
+                                                    onAddAutoSum = { viewModel.addAutoSumRow(block.id) },
+                                                    onCycleStyle = { viewModel.cycleTableStyle(block.id) },
+                                                    onMoveUp = { viewModel.moveBlockUp(block.id) },
+                                                    onMoveDown = { viewModel.moveBlockDown(block.id) },
+                                                    onDelete = { viewModel.deleteBlock(block.id) },
+                                                )
+                                                is DocBlock.Image -> ImageBlockItem(
+                                                    block = block, isActive = isAct, mutedInkColor = mutedInk, onSelect = selectBlk,
+                                                    onWidthChange = { viewModel.updateImageWidth(block.id, it) },
+                                                    onCaptionChange = { viewModel.updateImageCaption(block.id, it) },
+                                                    onAlignChange = { viewModel.updateImageAlign(block.id, it) },
+                                                    onFilterChange = { viewModel.updateImageFilter(block.id, it) },
+                                                    onRotate90 = { viewModel.rotateImage90(block.id) },
+                                                    onToggleBorder = { viewModel.toggleImageBorder(block.id) },
+                                                    onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
+                                                    onDelete = { viewModel.deleteBlock(block.id) },
+                                                )
+                                                is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.Chart -> ChartBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.Diagram -> DiagramBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                             }
                                         }
-                                    }
-                                }
 
-                                if ((setup.footerText.isNotBlank() || setup.showPageNumbers) && state.viewMode == EditorViewMode.PRINT) {
-                                    item(key = "__footer__") {
-                                        val pgLabel = when (setup.pageNumberFormat) {
-                                            PageNumberFormat.SIMPLE -> "${state.stats.estimatedPages}"
-                                            PageNumberFormat.PAGE_OF_N -> "1 / ${state.stats.estimatedPages}"
-                                            PageNumberFormat.ROMAN -> "i"
+                                        if (state.document.footnotes.isNotEmpty()) {
+                                            Column(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                                                HorizontalDivider(thickness = 0.6.dp, color = mutedInk.copy(alpha = 0.4f), modifier = Modifier.fillMaxWidth(0.45f))
+                                                Spacer(Modifier.height(4.dp))
+                                                state.document.footnotes.forEach { fn ->
+                                                    Text(
+                                                        text = "${if (fn.isEndnote) "[e${fn.index}]" else "[${fn.index}]"} ${fn.text}",
+                                                        fontSize = (9.5f * ptScale).coerceIn(7.5f, 15f).sp,
+                                                        color = mutedInk,
+                                                        modifier = Modifier.padding(vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
                                         }
-                                        Column(modifier = Modifier.fillMaxWidth().padding(top = 20.dp)) {
-                                            HorizontalDivider(thickness = 0.5.dp, color = mutedInk.copy(alpha = 0.25f))
-                                            Spacer(Modifier.height(6.dp))
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                Text(setup.footerText, style = MaterialTheme.typography.labelSmall, color = mutedInk.copy(alpha = 0.75f))
-                                                if (setup.showPageNumbers) Text(pgLabel, style = MaterialTheme.typography.labelSmall, color = mutedInk.copy(alpha = 0.75f))
+
+                                        if (setup.footerText.isNotBlank() || setup.showPageNumbers) {
+                                            Spacer(Modifier.weight(1f, fill = true))
+                                            val pgLabel = when (setup.pageNumberFormat) {
+                                                PageNumberFormat.SIMPLE -> "1"
+                                                PageNumberFormat.PAGE_OF_N -> "1 / ${state.stats.estimatedPages}"
+                                                PageNumberFormat.ROMAN -> "i"
+                                            }
+                                            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                                HorizontalDivider(thickness = 0.5.dp, color = mutedInk.copy(alpha = 0.28f))
+                                                Spacer(Modifier.height(4.dp))
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(setup.footerText, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = mutedInk.copy(alpha = 0.8f))
+                                                    if (setup.showPageNumbers) Text(pgLabel, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = mutedInk.copy(alpha = 0.8f))
+                                                }
                                             }
                                         }
                                     }
+
+                                    // Floating Overlays & Direct On-Page Ink Layer — LOCKED TO EXACT PHYSICAL PAGE!
+                                    PageInkAndOverlayLayer(
+                                        pageIndex = 0,
+                                        toolMode = state.toolMode,
+                                        inkStrokes = state.document.inkStrokes,
+                                        overlays = state.document.overlays,
+                                        selectedOverlayId = state.selectedOverlayId,
+                                        snapEnabled = setup.snapEnabled,
+                                        marginLeftFrac = mLeftFrac,
+                                        marginRightFrac = mRightFrac,
+                                        activeInkTool = state.activeInkTool,
+                                        activeInkColor = state.activeInkColor,
+                                        activeInkWidth = state.activeInkWidth,
+                                        activeInkOpacity = state.activeInkOpacity,
+                                        onAddStroke = viewModel::addInkStroke,
+                                        onEraseAt = { pt -> viewModel.eraseStrokeAt(0, pt) },
+                                        onSelectOverlay = viewModel::selectOverlay,
+                                        onUpdateOverlay = viewModel::updateOverlay,
+                                        modifier = Modifier.matchParentSize(),
+                                    )
                                 }
                             }
-
-                            // Floating Overlays & Direct On-Page Ink Layer
-                            PageInkAndOverlayLayer(
-                                pageIndex = 0,
-                                toolMode = state.toolMode,
-                                inkStrokes = state.document.inkStrokes,
-                                overlays = state.document.overlays,
-                                selectedOverlayId = state.selectedOverlayId,
-                                activeInkTool = state.activeInkTool,
-                                activeInkColor = state.activeInkColor,
-                                activeInkWidth = state.activeInkWidth,
-                                activeInkOpacity = state.activeInkOpacity,
-                                onAddStroke = viewModel::addInkStroke,
-                                onEraseAt = { pt -> viewModel.eraseStrokeAt(0, pt) },
-                                onSelectOverlay = viewModel::selectOverlay,
-                                onUpdateOverlay = viewModel::updateOverlay,
-                                onDeleteOverlay = viewModel::deleteOverlay,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        }
+                    }
+                } else {
+                    // Mobile Reflow / Reading Mode (Fast LazyColumn for huge documents)
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(pagePaper)) {
+                        LazyColumn(
+                            state = listState,
+                            userScrollEnabled = state.toolMode != EditorToolMode.INK,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                            modifier = Modifier.fillMaxSize().widthIn(max = 760.dp).align(Alignment.TopCenter),
+                        ) {
+                            itemsIndexed(items = state.document.blocks, key = { _, b -> b.id }) { idx, block ->
+                                val isAct = state.activeBlockId == block.id
+                                val selectBlk = { viewModel.onBlockFocused(block.id, TextRange.Zero) }
+                                when (block) {
+                                    is DocBlock.Paragraph -> ParagraphBlockItem(
+                                        block = block,
+                                        numberIndex = listNumbers[idx],
+                                        lineNumber = lineNumbers[idx],
+                                        showLineNumbers = setup.showLineNumbers,
+                                        dimmed = state.focusMode && !isAct,
+                                        inkColor = inkColor,
+                                        mutedInkColor = mutedInk,
+                                        zoomScale = state.zoomPercent,
+                                        matches = state.findMatches,
+                                        activeMatch = activeMatch,
+                                        requestFocus = state.focusBlockId == block.id,
+                                        isFirstBlock = idx == 0,
+                                        onFocusConsumed = viewModel::consumeFocusRequest,
+                                        onFocused = { sel -> viewModel.onBlockFocused(block.id, sel) },
+                                        onTextChange = { text, sel -> viewModel.onParagraphTextChange(block.id, text, sel) },
+                                        onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
+                                        onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
+                                        isActive = isAct,
+                                    )
+                                    is DocBlock.Table -> TableBlockItem(
+                                        block = block, isActive = isAct, inkColor = inkColor, zoomScale = state.zoomPercent,
+                                        onSelect = selectBlk,
+                                        onCellChange = { r, c, t -> viewModel.updateTableCell(block.id, r, c, t) },
+                                        onAddRow = { viewModel.addTableRow(block.id) },
+                                        onDuplicateRow = { viewModel.duplicateLastTableRow(block.id) },
+                                        onAddCol = { viewModel.addTableColumn(block.id) },
+                                        onRemoveRow = { viewModel.removeTableRow(block.id) },
+                                        onRemoveCol = { viewModel.removeTableColumn(block.id) },
+                                        onSortCol = { col, asc -> viewModel.sortTable(block.id, col, asc) },
+                                        onAddAutoSum = { viewModel.addAutoSumRow(block.id) },
+                                        onCycleStyle = { viewModel.cycleTableStyle(block.id) },
+                                        onMoveUp = { viewModel.moveBlockUp(block.id) },
+                                        onMoveDown = { viewModel.moveBlockDown(block.id) },
+                                        onDelete = { viewModel.deleteBlock(block.id) },
+                                    )
+                                    is DocBlock.Image -> ImageBlockItem(
+                                        block = block, isActive = isAct, mutedInkColor = mutedInk, onSelect = selectBlk,
+                                        onWidthChange = { viewModel.updateImageWidth(block.id, it) },
+                                        onCaptionChange = { viewModel.updateImageCaption(block.id, it) },
+                                        onAlignChange = { viewModel.updateImageAlign(block.id, it) },
+                                        onFilterChange = { viewModel.updateImageFilter(block.id, it) },
+                                        onRotate90 = { viewModel.rotateImage90(block.id) },
+                                        onToggleBorder = { viewModel.toggleImageBorder(block.id) },
+                                        onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
+                                        onDelete = { viewModel.deleteBlock(block.id) },
+                                    )
+                                    is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.Chart -> ChartBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.Diagram -> DiagramBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Bottom Quick Bar & Expandable 6-Tab Ribbon
-            if (state.viewMode != EditorViewMode.READING) {
-                WordRibbonContainer(
-                    state = state,
-                    themeMode = themeMode,
-                    viewModel = viewModel,
-                    onPickImage = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    onOpenTablePicker = { showTablePicker = true },
-                    onOpenDrawing = { showDrawing = true },
-                    onOpenShapes = { showShapes = true },
-                    onOpenSignatures = { showSignatures = true },
-                    onOpenChart = { showNewChart = true },
-                    onOpenDiagram = { showNewDiagram = true },
-                    onOpenEquation = { showNewEquation = true },
-                    onOpenQr = { showQr = true },
-                    onOpenCover = { showNewCover = true },
-                    onOpenCitations = { showCitations = true },
-                    onOpenFootnotes = { showFootnotes = true },
-                    onOpenSnippets = { showSnippets = true },
-                    onOpenClipboard = { showClipboard = true },
-                    onOpenLink = { showLink = true },
-                    onOpenSymbols = { showSymbols = true },
-                    onOpenHeaderFooter = { showHeaderFooter = true },
-                    onOpenCustomLayout = { showCustomLayout = true },
-                    onOpenStats = { showStats = true },
-                    onOpenComments = { showComments = true },
-                    onOpenHistory = { showHistory = true },
-                    onOpenOutline = { showOutline = true },
-                    onStartDictation = ::startDictation,
-                )
-            } else {
-                Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("${state.stats.words} words • ${state.stats.readingMinutes} min", style = MaterialTheme.typography.labelMedium)
-                        TextButton(onClick = { viewModel.setViewMode(EditorViewMode.PRINT) }) { Text(s.edit) }
+            // Isolated Zero-Glitch Bottom Dock (imePadding + navigationBars applied ONCE here!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Floating Contextual Mini-Bar for Selected Overlay
+                val selectedOverlay = state.document.overlays.firstOrNull { it.id == state.selectedOverlayId }
+                if (selectedOverlay != null && state.viewMode != EditorViewMode.READING) {
+                    OverlayActionMiniBar(
+                        item = selectedOverlay,
+                        onUpdate = viewModel::updateOverlay,
+                        onDuplicate = { viewModel.duplicateOverlay(selectedOverlay.id) },
+                        onBringForward = { viewModel.bringOverlayForward(selectedOverlay.id) },
+                        onSendBack = { viewModel.sendOverlayBack(selectedOverlay.id) },
+                        onCenter = { viewModel.centerOverlay(selectedOverlay.id) },
+                        onNudge = { dx, dy -> viewModel.nudgeOverlay(selectedOverlay.id, dx, dy) },
+                        onDelete = { viewModel.deleteOverlay(selectedOverlay.id) },
+                        onClose = { viewModel.selectOverlay(null) },
+                    )
+                }
+
+                // Quick Undo / Redo / Page-Jump / Zoom Floating Pill
+                if (!state.ribbonExpanded && selectedOverlay == null && state.viewMode != EditorViewMode.READING) {
+                    val totalPages = state.stats.estimatedPages.coerceAtLeast(1)
+                    val curPage = (state.activePdfPageIndex + 1).coerceIn(1, totalPages)
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 3.dp,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        ) {
+                            IconButton(onClick = viewModel::undo, enabled = state.canUndo) {
+                                Icon(Icons.AutoMirrored.Outlined.Undo, s.undo, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = viewModel::redo, enabled = state.canRedo) {
+                                Icon(Icons.AutoMirrored.Outlined.Redo, s.redo, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { viewModel.jumpToPageNumber((curPage - 1).coerceAtLeast(1)) }, enabled = curPage > 1) {
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Prev page", modifier = Modifier.size(18.dp))
+                            }
+                            Text(
+                                text = "$curPage/$totalPages",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 2.dp),
+                            )
+                            IconButton(onClick = { viewModel.jumpToPageNumber((curPage + 1).coerceAtMost(totalPages)) }, enabled = curPage < totalPages) {
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next page", modifier = Modifier.size(18.dp))
+                            }
+                            TextButton(onClick = { viewModel.setZoom(if (state.zoomPercent != 1f) 1f else 1.25f) }) {
+                                Text("${(state.zoomPercent * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Quick Bar & Elastic 6-Tab Ribbon
+                if (state.viewMode != EditorViewMode.READING) {
+                    WordRibbonContainer(
+                        state = state,
+                        themeMode = themeMode,
+                        viewModel = viewModel,
+                        onPickImage = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onOpenTablePicker = { showTablePicker = true },
+                        onOpenDrawing = { showDrawing = true },
+                        onOpenShapes = { showShapes = true },
+                        onOpenSignatures = { showSignatures = true },
+                        onOpenChart = { showNewChart = true },
+                        onOpenDiagram = { showNewDiagram = true },
+                        onOpenEquation = { showNewEquation = true },
+                        onOpenQr = { showQr = true },
+                        onOpenCover = { showNewCover = true },
+                        onOpenCitations = { showCitations = true },
+                        onOpenFootnotes = { showFootnotes = true },
+                        onOpenSnippets = { showSnippets = true },
+                        onOpenClipboard = { showClipboard = true },
+                        onOpenLink = { showLink = true },
+                        onOpenSymbols = { showSymbols = true },
+                        onOpenHeaderFooter = { showHeaderFooter = true },
+                        onOpenCustomLayout = { showCustomLayout = true },
+                        onOpenStats = { showStats = true },
+                        onOpenComments = { showComments = true },
+                        onOpenHistory = { showHistory = true },
+                        onOpenOutline = { showOutline = true },
+                        onOpenLayers = { showLayers = true },
+                        onStartDictation = ::startDictation,
+                    )
+                } else {
+                    Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("${state.stats.words} words • ${state.stats.readingMinutes} min", style = MaterialTheme.typography.labelMedium)
+                            TextButton(onClick = { viewModel.setViewMode(EditorViewMode.PRINT) }) { Text(s.edit) }
+                        }
                     }
                 }
             }
         }
 
-        SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp))
+        SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
+    }
+
+    if (showLayers) {
+        OverlayLayersDialog(
+            overlays = state.document.overlays,
+            selectedId = state.selectedOverlayId,
+            onSelect = { id -> viewModel.selectOverlay(id) },
+            onToggleLock = { o -> viewModel.updateOverlay(o.copy(locked = !o.locked)) },
+            onBringForward = viewModel::bringOverlayForward,
+            onDelete = viewModel::deleteOverlay,
+            onDismiss = { showLayers = false },
+        )
     }
 
     // Standard & Pro Dialogs

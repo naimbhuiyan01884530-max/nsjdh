@@ -243,29 +243,49 @@ object PdfExportEngine {
                     val indentPx = block.indentLevel * 16f + if (block.listType != ListType.NONE) 14f else 0f
                     val drawW = (colW - indentPx).toInt().coerceAtLeast(48)
                     val baseSize = block.defaultFontSizeSp.coerceIn(8f, 42f)
-                    val baseTf = when {
-                        block.kind == ParagraphKind.CODE || block.defaultFontFamily == "JetBrains Mono" -> Typeface.MONOSPACE
-                        block.defaultFontFamily == "Lora" || block.defaultFontFamily == "Merriweather" -> Typeface.SERIF
-                        else -> Typeface.SANS_SERIF
-                    }
+                    val isBoldDef = block.kind.isBoldDefault
+                    val isItalicDef = block.kind == ParagraphKind.QUOTE
+                    val baseTf = com.example.ui.theme.resolveAndroidTypeface(
+                        context = context,
+                        key = if (block.kind == ParagraphKind.CODE) "JetBrains Mono" else block.defaultFontFamily,
+                        bold = isBoldDef,
+                        italic = isItalicDef,
+                    )
                     val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = if (block.kind == ParagraphKind.SUBTITLE) mutedInk else defaultInk
                         textSize = baseSize
-                        typeface = when {
-                            block.kind.isBoldDefault -> Typeface.create(baseTf, Typeface.BOLD)
-                            block.kind == ParagraphKind.QUOTE -> Typeface.create(baseTf, Typeface.ITALIC)
-                            else -> baseTf
-                        }
+                        typeface = baseTf
                     }
 
                     val txt = block.text.ifEmpty { " " }
                     val sp = SpannableString(txt)
+                    // Inject bundled Bengali TypefaceSpan for crisp Bengali conjunct rendering in PDF
+                    val spec = com.example.ui.theme.resolveFontSpec(block.defaultFontFamily)
+                    if (!spec.supportsBengali) {
+                        var bi = 0
+                        val bnTf = com.example.ui.theme.resolveBengaliTypeface(context, block.defaultFontFamily, isBoldDef, isItalicDef)
+                        while (bi < txt.length) {
+                            if (com.example.ui.theme.isBengaliChar(txt[bi])) {
+                                val bs = bi
+                                while (bi < txt.length && (com.example.ui.theme.isBengaliChar(txt[bi]) || txt[bi] == '\u200C' || txt[bi] == '\u200D')) bi++
+                                sp.setSpan(CustomTypefaceSpan(bnTf), bs, bi, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            } else bi++
+                        }
+                    }
                     block.spans.forEach { span ->
                         val s = span.start.coerceIn(0, txt.length)
                         val e = span.end.coerceIn(s, txt.length)
                         if (e > s) {
                             val st = span.style
-                            if (st.bold && st.italic) sp.setSpan(StyleSpan(Typeface.BOLD_ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            if (st.fontFamily != null) {
+                                val runText = txt.substring(s, e)
+                                val tf = if (!com.example.ui.theme.resolveFontSpec(st.fontFamily).supportsBengali && runText.any { ch -> com.example.ui.theme.isBengaliChar(ch) }) {
+                                    com.example.ui.theme.resolveBengaliTypeface(context, st.fontFamily, st.bold, st.italic)
+                                } else {
+                                    com.example.ui.theme.resolveAndroidTypeface(context, st.fontFamily, st.bold, st.italic)
+                                }
+                                sp.setSpan(CustomTypefaceSpan(tf), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            } else if (st.bold && st.italic) sp.setSpan(StyleSpan(Typeface.BOLD_ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             else if (st.bold) sp.setSpan(StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             else if (st.italic) sp.setSpan(StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             if (st.underline) sp.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -274,6 +294,7 @@ object PdfExportEngine {
                             if (st.subscript) sp.setSpan(SubscriptSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             if (st.colorArgb != null) sp.setSpan(ForegroundColorSpan(st.colorArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             if (st.highlightArgb != null && (st.highlightArgb ushr 24) > 0) sp.setSpan(BackgroundColorSpan(st.highlightArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            if (st.fontSizeSp != null) sp.setSpan(android.text.style.AbsoluteSizeSpan(st.fontSizeSp.toInt(), false), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         }
                     }
                     val layout = StaticLayout.Builder.obtain(sp, 0, sp.length, tp, drawW)
@@ -622,5 +643,18 @@ object PdfExportEngine {
 
     private fun isDark(argb: Int): Boolean {
         return (0.299 * Color.red(argb) + 0.587 * Color.green(argb) + 0.114 * Color.blue(argb)) < 120.0
+    }
+}
+
+private class CustomTypefaceSpan(private val newType: Typeface) : android.text.style.MetricAffectingSpan() {
+    override fun updateDrawState(tp: TextPaint) { apply(tp, newType) }
+    override fun updateMeasureState(tp: TextPaint) { apply(tp, newType) }
+    private fun apply(paint: Paint, tf: Typeface) {
+        val old = paint.typeface
+        val oldStyle = old?.style ?: 0
+        val fake = oldStyle and tf.style.inv()
+        if ((fake and Typeface.BOLD) != 0) paint.isFakeBoldText = true
+        if ((fake and Typeface.ITALIC) != 0) paint.textSkewX = -0.25f
+        paint.typeface = tf
     }
 }

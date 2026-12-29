@@ -7,9 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -17,10 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.OpenWith
+import androidx.compose.material.icons.outlined.RotateRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,14 +26,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -46,10 +45,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -64,9 +66,19 @@ import com.example.data.model.PageBorderStyle
 import com.example.data.model.PageOverlayItem
 import com.example.data.model.StationeryStyle
 import com.example.data.util.ImageHelper
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private data class SnapGuideState(
+    val verticalCenter: Boolean = false,
+    val horizontalCenter: Boolean = false,
+    val snapXFrac: Float? = null,
+    val snapYFrac: Float? = null,
+)
 
 @Composable
 fun StationeryAndBorderBackground(
@@ -80,53 +92,57 @@ fun StationeryAndBorderBackground(
 ) {
     Canvas(modifier = modifier) {
         val lineCol = if (isDarkPaper) Color(0x28B4C3DC) else Color(0x3C6482AA)
+        val unit = size.width / 595f // scale relative to A4 width pt for 1:1 visual parity across zooms
         when (stationery) {
             StationeryStyle.RULED -> {
-                var yy = 28.dp.toPx()
-                while (yy < size.height) { drawLine(lineCol, Offset(14.dp.toPx(), yy), Offset(size.width - 14.dp.toPx(), yy), 1f); yy += 28.dp.toPx() }
+                val step = 26f * unit
+                var yy = step * 1.4f
+                while (yy < size.height) { drawLine(lineCol, Offset(18f * unit, yy), Offset(size.width - 18f * unit, yy), 1f); yy += step }
             }
             StationeryStyle.COLLEGE_RULED -> {
-                var yy = 24.dp.toPx()
-                while (yy < size.height) { drawLine(lineCol, Offset(10.dp.toPx(), yy), Offset(size.width - 10.dp.toPx(), yy), 1f); yy += 22.dp.toPx() }
-                drawLine(Color(0x45BE5A5A), Offset(42.dp.toPx(), 0f), Offset(42.dp.toPx(), size.height), 1.4f)
+                val step = 20f * unit
+                var yy = step * 1.5f
+                while (yy < size.height) { drawLine(lineCol, Offset(14f * unit, yy), Offset(size.width - 14f * unit, yy), 1f); yy += step }
+                drawLine(Color(0x45BE5A5A), Offset(52f * unit, 0f), Offset(52f * unit, size.height), 1.4f)
             }
             StationeryStyle.GRID -> {
-                val step = 22.dp.toPx()
+                val step = 22f * unit
                 var yy = step; while (yy < size.height) { drawLine(lineCol, Offset(0f, yy), Offset(size.width, yy), 0.9f); yy += step }
                 var xx = step; while (xx < size.width) { drawLine(lineCol, Offset(xx, 0f), Offset(xx, size.height), 0.9f); xx += step }
             }
             StationeryStyle.DOT_GRID -> {
-                val step = 22.dp.toPx()
-                var yy = step; while (yy < size.height) { var xx = step; while (xx < size.width) { drawCircle(lineCol, 1.4.dp.toPx(), Offset(xx, yy)); xx += step }; yy += step }
+                val step = 22f * unit
+                var yy = step; while (yy < size.height) { var xx = step; while (xx < size.width) { drawCircle(lineCol, (1.5f * unit).coerceAtLeast(1f), Offset(xx, yy)); xx += step }; yy += step }
             }
             StationeryStyle.CORNELL -> {
                 drawLine(lineCol, Offset(size.width * 0.28f, 0f), Offset(size.width * 0.28f, size.height * 0.82f), 1.5f)
                 drawLine(lineCol, Offset(0f, size.height * 0.82f), Offset(size.width, size.height * 0.82f), 1.5f)
-                var yy = 28.dp.toPx(); while (yy < size.height * 0.82f) { drawLine(lineCol.copy(alpha = 0.14f), Offset(0f, yy), Offset(size.width, yy), 1f); yy += 24.dp.toPx() }
+                val step = 22f * unit
+                var yy = step * 1.4f; while (yy < size.height * 0.82f) { drawLine(lineCol.copy(alpha = 0.14f), Offset(0f, yy), Offset(size.width, yy), 1f); yy += step }
             }
             StationeryStyle.MUSIC_STAFF -> {
-                var yy = 24.dp.toPx()
-                while (yy < size.height - 40.dp.toPx()) {
-                    repeat(5) { k -> drawLine(lineCol, Offset(12.dp.toPx(), yy + k * 6.dp.toPx()), Offset(size.width - 12.dp.toPx(), yy + k * 6.dp.toPx()), 1f) }
-                    yy += 62.dp.toPx()
+                var yy = 32f * unit
+                while (yy < size.height - 40f * unit) {
+                    repeat(5) { k -> drawLine(lineCol, Offset(18f * unit, yy + k * 6f * unit), Offset(size.width - 18f * unit, yy + k * 6f * unit), 1f) }
+                    yy += 62f * unit
                 }
             }
             StationeryStyle.BLANK -> Unit
         }
         if (showGridlines) {
-            val gStep = 32.dp.toPx()
-            val gCol = Color(0x1E2B579A)
-            var x = gStep; while (x < size.width) { drawLine(gCol, Offset(x, 0f), Offset(x, size.height), 0.7f); x += gStep }
-            var y = gStep; while (y < size.height) { drawLine(gCol, Offset(0f, y), Offset(size.width, y), 0.7f); y += gStep }
+            val gStep = 36f * unit
+            val gCol = Color(0x202B579A)
+            var x = gStep; while (x < size.width) { drawLine(gCol, Offset(x, 0f), Offset(x, size.height), 0.75f); x += gStep }
+            var y = gStep; while (y < size.height) { drawLine(gCol, Offset(0f, y), Offset(size.width, y), 0.75f); y += gStep }
         }
         if (borderStyle != PageBorderStyle.NONE) {
-            val ins = 6.dp.toPx()
-            val sw = (if (borderStyle == PageBorderStyle.THICK) borderWidthDp * 2f else borderWidthDp).dp.toPx()
-            val pe = if (borderStyle == PageBorderStyle.DASHED) PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) else null
-            drawRect(borderColor, Offset(ins, ins), Size(size.width - ins * 2, size.height - ins * 2), style = Stroke(width = sw, pathEffect = pe))
+            val ins = 12f * unit
+            val sw = (if (borderStyle == PageBorderStyle.THICK) borderWidthDp * 2f else borderWidthDp) * unit
+            val pe = if (borderStyle == PageBorderStyle.DASHED) PathEffect.dashPathEffect(floatArrayOf(12f * unit, 8f * unit), 0f) else null
+            drawRect(borderColor, Offset(ins, ins), Size(size.width - ins * 2, size.height - ins * 2), style = Stroke(width = sw.coerceAtLeast(1f), pathEffect = pe))
             if (borderStyle == PageBorderStyle.DOUBLE) {
-                val i2 = ins + 5.dp.toPx()
-                drawRect(borderColor, Offset(i2, i2), Size(size.width - i2 * 2, size.height - i2 * 2), style = Stroke(width = sw * 0.6f))
+                val i2 = ins + 5f * unit
+                drawRect(borderColor, Offset(i2, i2), Size(size.width - i2 * 2, size.height - i2 * 2), style = Stroke(width = (sw * 0.6f).coerceAtLeast(0.8f)))
             }
         }
     }
@@ -139,6 +155,9 @@ fun PageInkAndOverlayLayer(
     inkStrokes: List<InkStroke>,
     overlays: List<PageOverlayItem>,
     selectedOverlayId: String?,
+    snapEnabled: Boolean = true,
+    marginLeftFrac: Float = 0.09f,
+    marginRightFrac: Float = 0.91f,
     activeInkTool: InkTool,
     activeInkColor: Int,
     activeInkWidth: Float,
@@ -147,19 +166,37 @@ fun PageInkAndOverlayLayer(
     onEraseAt: (NormalizedPoint) -> Unit,
     onSelectOverlay: (String?) -> Unit,
     onUpdateOverlay: (PageOverlayItem) -> Unit,
-    onDeleteOverlay: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val pageStrokes = remember(inkStrokes, pageIndex) { inkStrokes.filter { it.pageIndex == pageIndex } }
     val pageOverlays = remember(overlays, pageIndex) { overlays.filter { it.pageIndex == pageIndex }.sortedBy { it.zIndex } }
     var livePoints by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
+    var snapGuides by remember { mutableStateOf(SnapGuideState()) }
+
+    val latestAddStroke by rememberUpdatedState(onAddStroke)
+    val latestEraseAt by rememberUpdatedState(onEraseAt)
+    val latestInkTool by rememberUpdatedState(activeInkTool)
+    val latestInkColor by rememberUpdatedState(activeInkColor)
+    val latestInkWidth by rememberUpdatedState(activeInkWidth)
+    val latestInkOpacity by rememberUpdatedState(activeInkOpacity)
 
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
         val boxW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val boxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-        // Draggable Floating Overlays
+        // Tap empty area to deselect overlay when in OVERLAY mode
+        if (toolMode == EditorToolMode.OVERLAY && selectedOverlayId != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { onSelectOverlay(null) }
+                    },
+            )
+        }
+
+        // Draggable / Resizable / Rotatable Floating Overlays
         pageOverlays.forEach { item ->
             OverlayItemBox(
                 item = item,
@@ -167,39 +204,62 @@ fun PageInkAndOverlayLayer(
                 parentH = boxH,
                 interactive = toolMode != EditorToolMode.INK,
                 isSelected = selectedOverlayId == item.id,
+                snapEnabled = snapEnabled,
+                marginLeftFrac = marginLeftFrac,
+                marginRightFrac = marginRightFrac,
                 onSelect = { onSelectOverlay(item.id) },
                 onUpdate = onUpdateOverlay,
-                onDelete = { onDeleteOverlay(item.id) },
+                onGuidesChange = { snapGuides = it },
             )
+        }
+
+        // Smart Snap-to-Center & Margin Guide Crosshairs
+        if (snapGuides.verticalCenter || snapGuides.horizontalCenter || snapGuides.snapXFrac != null || snapGuides.snapYFrac != null) {
+            val guideColor = MaterialTheme.colorScheme.primary
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                if (snapGuides.verticalCenter) {
+                    drawLine(guideColor.copy(alpha = 0.8f), Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 1.6f, pathEffect = dash)
+                }
+                if (snapGuides.horizontalCenter) {
+                    drawLine(guideColor.copy(alpha = 0.8f), Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), 1.6f, pathEffect = dash)
+                }
+                snapGuides.snapXFrac?.let { xf ->
+                    drawLine(guideColor.copy(alpha = 0.55f), Offset(xf * size.width, 0f), Offset(xf * size.width, size.height), 1.2f, pathEffect = dash)
+                }
+                snapGuides.snapYFrac?.let { yf ->
+                    drawLine(guideColor.copy(alpha = 0.55f), Offset(0f, yf * size.height), Offset(size.width, yf * size.height), 1.2f, pathEffect = dash)
+                }
+            }
         }
 
         // Hardware-accelerated Ink Drawing Surface
         val inkModifier = if (toolMode == EditorToolMode.INK) {
             Modifier
                 .fillMaxSize()
-                .pointerInput(pageIndex, activeInkTool, activeInkColor, activeInkWidth, activeInkOpacity, boxW, boxH) {
+                .pointerInput(pageIndex, boxW, boxH) {
                     detectDragGestures(
                         onDragStart = { start ->
                             val pt = NormalizedPoint((start.x / boxW).coerceIn(0f, 1f), (start.y / boxH).coerceIn(0f, 1f))
-                            if (activeInkTool == InkTool.ERASER) onEraseAt(pt)
+                            if (latestInkTool == InkTool.ERASER) latestEraseAt(pt)
                             else livePoints = listOf(pt)
                         },
                         onDrag = { change, _ ->
                             change.consume()
                             val pt = NormalizedPoint((change.position.x / boxW).coerceIn(0f, 1f), (change.position.y / boxH).coerceIn(0f, 1f))
-                            if (activeInkTool == InkTool.ERASER) onEraseAt(pt)
+                            if (latestInkTool == InkTool.ERASER) latestEraseAt(pt)
                             else livePoints = livePoints + pt
                         },
                         onDragEnd = {
-                            if (activeInkTool != InkTool.ERASER && livePoints.size >= 2) {
-                                onAddStroke(
+                            if (latestInkTool != InkTool.ERASER && livePoints.size >= 2) {
+                                latestAddStroke(
                                     InkStroke(
                                         pageIndex = pageIndex,
                                         points = livePoints,
-                                        colorArgb = activeInkColor,
-                                        widthPx = activeInkWidth,
-                                        opacity = activeInkOpacity,
-                                        tool = activeInkTool,
+                                        colorArgb = latestInkColor,
+                                        widthPx = latestInkWidth,
+                                        opacity = latestInkOpacity,
+                                        tool = latestInkTool,
                                     )
                                 )
                             }
@@ -213,6 +273,7 @@ fun PageInkAndOverlayLayer(
         }
 
         Canvas(modifier = inkModifier) {
+            val scaleFactor = (size.width / 595f).coerceAtLeast(0.4f)
             for (s in pageStrokes) {
                 if (s.points.size < 2 || s.tool == InkTool.ERASER) continue
                 val path = Path().apply {
@@ -224,7 +285,7 @@ fun PageInkAndOverlayLayer(
                     path = path,
                     color = Color(s.colorArgb).copy(alpha = effAlpha.coerceIn(0.05f, 1f)),
                     style = Stroke(
-                        width = s.widthPx.coerceIn(1.5f, 40f),
+                        width = (s.widthPx * scaleFactor).coerceIn(1.5f, 48f),
                         cap = if (s.tool == InkTool.HIGHLIGHTER) StrokeCap.Square else StrokeCap.Round,
                         join = StrokeJoin.Round,
                     ),
@@ -240,7 +301,7 @@ fun PageInkAndOverlayLayer(
                     path = path,
                     color = Color(activeInkColor).copy(alpha = effAlpha.coerceIn(0.05f, 1f)),
                     style = Stroke(
-                        width = activeInkWidth,
+                        width = (activeInkWidth * scaleFactor).coerceIn(1.5f, 48f),
                         cap = if (activeInkTool == InkTool.HIGHLIGHTER) StrokeCap.Square else StrokeCap.Round,
                         join = StrokeJoin.Round,
                     ),
@@ -250,6 +311,8 @@ fun PageInkAndOverlayLayer(
     }
 }
 
+private enum class CornerHandle { TL, TR, BL, BR }
+
 @Composable
 private fun OverlayItemBox(
     item: PageOverlayItem,
@@ -257,167 +320,383 @@ private fun OverlayItemBox(
     parentH: Float,
     interactive: Boolean,
     isSelected: Boolean,
+    snapEnabled: Boolean,
+    marginLeftFrac: Float,
+    marginRightFrac: Float,
     onSelect: () -> Unit,
     onUpdate: (PageOverlayItem) -> Unit,
-    onDelete: () -> Unit,
+    onGuidesChange: (SnapGuideState) -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var bmp by remember(item.fileName) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(item.fileName) {
         item.fileName?.let { bmp = ImageHelper.loadBitmap(context, it, 900) }
     }
 
-    var dragX by remember(item.id, item.xFrac) { mutableStateOf(item.xFrac) }
-    var dragY by remember(item.id, item.yFrac) { mutableStateOf(item.yFrac) }
-    var sizeW by remember(item.id, item.wFrac) { mutableStateOf(item.wFrac) }
-    var sizeH by remember(item.id, item.hFrac) { mutableStateOf(item.hFrac) }
+    // Live gesture state decoupled from parent props during active interaction → zero snap-back glitches!
+    var isInteracting by remember(item.id) { mutableStateOf(false) }
+    var isRotating by remember(item.id) { mutableStateOf(false) }
+    var dragX by remember(item.id) { mutableFloatStateOf(item.xFrac) }
+    var dragY by remember(item.id) { mutableFloatStateOf(item.yFrac) }
+    var sizeW by remember(item.id) { mutableFloatStateOf(item.wFrac) }
+    var sizeH by remember(item.id) { mutableFloatStateOf(item.hFrac) }
+    var rotDeg by remember(item.id) { mutableFloatStateOf(item.rotationDeg) }
+
+    LaunchedEffect(item.xFrac, item.yFrac, item.wFrac, item.hFrac, item.rotationDeg, isInteracting) {
+        if (!isInteracting) {
+            dragX = item.xFrac
+            dragY = item.yFrac
+            sizeW = item.wFrac
+            sizeH = item.hFrac
+            rotDeg = item.rotationDeg
+        }
+    }
+
+    val latestItem by rememberUpdatedState(item)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+    val latestOnSelect by rememberUpdatedState(onSelect)
 
     val density = LocalDensity.current
-    val wDp = with(density) { (sizeW * parentW).toDp() }.coerceAtLeast(36.dp)
-    val hDp = with(density) { (sizeH * parentH).toDp() }.coerceAtLeast(28.dp)
+    val wDp = with(density) { (sizeW * parentW).toDp() }.coerceAtLeast(32.dp)
+    val hDp = with(density) { (sizeH * parentH).toDp() }.coerceAtLeast(24.dp)
+    val primaryColor = MaterialTheme.colorScheme.primary
 
+    fun commit() {
+        isInteracting = false
+        isRotating = false
+        onGuidesChange(SnapGuideState())
+        latestOnUpdate(
+            latestItem.copy(
+                xFrac = dragX,
+                yFrac = dragY,
+                wFrac = sizeW,
+                hFrac = sizeH,
+                rotationDeg = rotDeg,
+            )
+        )
+    }
+
+    fun applyResizeDelta(corner: CornerHandle, screenDx: Float, screenDy: Float) {
+        // Transform screen-space delta into item's rotated local frame so handles never drift sideways!
+        val rad = Math.toRadians(-rotDeg.toDouble())
+        val lx = (screenDx * cos(rad) - screenDy * sin(rad)).toFloat()
+        val ly = (screenDx * sin(rad) + screenDy * cos(rad)).toFloat()
+        val dxf = lx / parentW
+        val dyf = ly / parentH
+        val minW = 0.06f
+        val minH = 0.04f
+        val aspect = (latestItem.wFrac / latestItem.hFrac.coerceAtLeast(0.01f)).coerceIn(0.15f, 8f)
+
+        var nx = dragX
+        var ny = dragY
+        var nw = sizeW
+        var nh = sizeH
+
+        when (corner) {
+            CornerHandle.BR -> {
+                nw = (nw + dxf).coerceIn(minW, 1f - nx)
+                nh = if (latestItem.aspectLocked) (nw / aspect).coerceIn(minH, 1f - ny) else (nh + dyf).coerceIn(minH, 1f - ny)
+                if (latestItem.aspectLocked) nw = (nh * aspect).coerceIn(minW, 1f - nx)
+            }
+            CornerHandle.BL -> {
+                val maxDx = nw - minW
+                val effDx = dxf.coerceIn(-nx, maxDx)
+                nx += effDx; nw -= effDx
+                nh = if (latestItem.aspectLocked) (nw / aspect).coerceIn(minH, 1f - ny) else (nh + dyf).coerceIn(minH, 1f - ny)
+            }
+            CornerHandle.TR -> {
+                val maxDy = nh - minH
+                val effDy = dyf.coerceIn(-ny, maxDy)
+                ny += effDy; nh -= effDy
+                nw = if (latestItem.aspectLocked) (nh * aspect).coerceIn(minW, 1f - nx) else (nw + dxf).coerceIn(minW, 1f - nx)
+            }
+            CornerHandle.TL -> {
+                val effDx = dxf.coerceIn(-nx, nw - minW)
+                val effDy = dyf.coerceIn(-ny, nh - minH)
+                nx += effDx; nw -= effDx
+                if (latestItem.aspectLocked) {
+                    val targetH = (nw / aspect).coerceIn(minH, 0.96f)
+                    ny = (ny + (nh - targetH)).coerceIn(0f, 1f - targetH)
+                    nh = targetH
+                } else {
+                    ny += effDy; nh -= effDy
+                }
+            }
+        }
+        dragX = nx; dragY = ny; sizeW = nw; sizeH = nh
+    }
+
+    // Outer container positioned & rotated smoothly via graphicsLayer (GPU accelerated!)
     Box(
         modifier = Modifier
             .offset { IntOffset((dragX * parentW).roundToInt(), (dragY * parentH).roundToInt()) }
             .size(wDp, hDp)
-            .rotate(item.rotationDeg)
-            .alpha(item.opacity.coerceIn(0.1f, 1f))
-            .let { mod ->
-                if (interactive && !item.locked) {
-                    mod
-                        .clickable(onClick = onSelect)
-                        .pointerInput(item.id, item.locked, parentW, parentH) {
-                            detectDragGestures(
-                                onDragStart = { onSelect() },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragX = (dragX + amount.x / parentW).coerceIn(0f, (1f - sizeW).coerceAtLeast(0f))
-                                    dragY = (dragY + amount.y / parentH).coerceIn(0f, (1f - sizeH).coerceAtLeast(0f))
-                                },
-                                onDragEnd = { onUpdate(item.copy(xFrac = dragX, yFrac = dragY)) },
-                            )
-                        }
-                } else if (interactive) {
-                    mod.clickable(onClick = onSelect)
-                } else mod
-            }
-            .let { mod ->
-                if (isSelected) mod.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
-                else mod
+            .graphicsLayer {
+                rotationZ = rotDeg
             },
     ) {
-        when (item.kind) {
-            OverlayKind.REDACTION -> Box(Modifier.fillMaxSize().background(Color.Black))
-            OverlayKind.SIGNATURE, OverlayKind.IMAGE -> {
-                bmp?.let { b ->
-                    Image(bitmap = b.asImageBitmap(), contentDescription = item.kind.label, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        // Inner visual body (supports Flip H/V & opacity independently from handles!)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = if (item.flipH) -1f else 1f
+                    scaleY = if (item.flipV) -1f else 1f
                 }
-            }
-            OverlayKind.STAMP -> {
-                Box(
-                    Modifier.fillMaxSize().border(2.dp, Color(item.strokeArgb), RoundedCornerShape(6.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(item.text.uppercase(), color = Color(item.strokeArgb), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                .alpha(item.opacity.coerceIn(0.08f, 1f))
+                .let { mod ->
+                    if (interactive) {
+                        mod.pointerInput(item.id) {
+                            detectTapGestures(onTap = { latestOnSelect() })
+                        }
+                    } else mod
                 }
-            }
-            OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT -> {
-                val bg = if (item.kind == OverlayKind.STICKY_NOTE && (item.fillArgb ushr 24) == 0) Color(0xFFFFF4B8) else Color(item.fillArgb)
-                Box(
-                    Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(bg).border(1.2.dp, Color(item.strokeArgb), RoundedCornerShape(8.dp)).padding(6.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(item.text.ifBlank { item.kind.label }, fontSize = 12.sp, color = Color(item.textColorArgb), textAlign = TextAlign.Start)
+                .let { mod ->
+                    if (interactive && !item.locked) {
+                        mod.pointerInput(item.id, parentW, parentH, snapEnabled) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isInteracting = true
+                                    latestOnSelect()
+                                },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    // Convert drag in local rotated frame back to parent space if needed
+                                    val rad = Math.toRadians(rotDeg.toDouble())
+                                    val sx = (amount.x * cos(rad) - amount.y * sin(rad)).toFloat() * (if (latestItem.flipH) -1f else 1f)
+                                    val sy = (amount.x * sin(rad) + amount.y * cos(rad)).toFloat() * (if (latestItem.flipV) -1f else 1f)
+                                    var nx = (dragX + sx / parentW).coerceIn(0f, (1f - sizeW).coerceAtLeast(0f))
+                                    var ny = (dragY + sy / parentH).coerceIn(0f, (1f - sizeH).coerceAtLeast(0f))
+
+                                    if (snapEnabled) {
+                                        val tol = 0.016f
+                                        val cx = nx + sizeW / 2f
+                                        val cy = ny + sizeH / 2f
+                                        val vCenter = abs(cx - 0.5f) < tol
+                                        val hCenter = abs(cy - 0.5f) < tol
+                                        var snapX: Float? = null
+                                        if (vCenter) nx = (0.5f - sizeW / 2f).coerceIn(0f, 1f)
+                                        else if (abs(nx - marginLeftFrac) < tol) { nx = marginLeftFrac; snapX = marginLeftFrac }
+                                        else if (abs(nx + sizeW - marginRightFrac) < tol) { nx = (marginRightFrac - sizeW).coerceIn(0f, 1f); snapX = marginRightFrac }
+
+                                        if (hCenter) ny = (0.5f - sizeH / 2f).coerceIn(0f, 1f)
+                                        onGuidesChange(SnapGuideState(vCenter, hCenter, snapX, null))
+                                    }
+                                    dragX = nx
+                                    dragY = ny
+                                },
+                                onDragEnd = { commit() },
+                                onDragCancel = { commit() },
+                            )
+                        }
+                    } else mod
                 }
-            }
-            else -> {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val stroke = Stroke(width = item.strokeWidthDp.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val sc = Color(item.strokeArgb)
-                    val fc = Color(item.fillArgb)
-                    val hasFill = (item.fillArgb ushr 24) > 0
-                    when (item.kind) {
-                        OverlayKind.RECT -> { if (hasFill) drawRect(fc); drawRect(sc, style = stroke) }
-                        OverlayKind.ROUNDED_RECT -> { if (hasFill) drawRoundRect(fc, cornerRadius = CornerRadius(12.dp.toPx())); drawRoundRect(sc, cornerRadius = CornerRadius(12.dp.toPx()), style = stroke) }
-                        OverlayKind.CIRCLE -> { if (hasFill) drawOval(fc); drawOval(sc, style = stroke) }
-                        OverlayKind.TRIANGLE -> {
-                            val p = Path().apply { moveTo(size.width / 2f, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-                            if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
-                        }
-                        OverlayKind.DIAMOND -> {
-                            val p = Path().apply { moveTo(size.width / 2f, 0f); lineTo(size.width, size.height / 2f); lineTo(size.width / 2f, size.height); lineTo(0f, size.height / 2f); close() }
-                            if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
-                        }
-                        OverlayKind.STAR -> {
-                            val p = Path()
-                            val cx = size.width / 2f; val cy = size.height / 2f
-                            for (i in 0 until 10) {
-                                val a = Math.toRadians(-90.0 + i * 36.0)
-                                val f = if (i % 2 == 0) 1f else 0.44f
-                                val x = cx + (cos(a) * cx * f).toFloat()
-                                val y = cy + (sin(a) * cy * f).toFloat()
-                                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
-                            }
-                            p.close()
-                            if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
-                        }
-                        OverlayKind.ARROW -> {
-                            drawLine(sc, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), strokeWidth = stroke.width)
-                            val h = minOf(size.height * 0.4f, 14.dp.toPx())
-                            drawLine(sc, Offset(size.width, size.height / 2f), Offset(size.width - h, size.height / 2f - h * 0.7f), strokeWidth = stroke.width)
-                            drawLine(sc, Offset(size.width, size.height / 2f), Offset(size.width - h, size.height / 2f + h * 0.7f), strokeWidth = stroke.width)
-                        }
-                        OverlayKind.LINE -> drawLine(sc, Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = stroke.width)
-                        else -> Unit
-                    }
+                .let { mod ->
+                    if (isSelected) mod.border(1.5.dp, if (item.locked) Color(0xFFE07A5F) else primaryColor, RoundedCornerShape(3.dp))
+                    else mod
+                },
+        ) {
+            OverlayVisualContent(item = item, bmp = bmp)
+        }
+
+        // Lock indicator pill when selected & locked
+        if (isSelected && item.locked) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFFE07A5F),
+                shadowElevation = 2.dp,
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp).size(20.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Lock, "Locked", tint = Color.White, modifier = Modifier.size(12.dp))
                 }
             }
         }
 
-        // Selection Controls (Lock / Delete / Corner Resize Handle)
-        if (isSelected && interactive) {
-            Row(
+        // Selection Controls: 4 Corner Resize Handles + Smooth Top Rotate Stem Handle
+        if (isSelected && interactive && !item.locked) {
+            // Top Rotate Stem & Circular Handle
+            var rotateStartAngle by remember(item.id) { mutableFloatStateOf(0f) }
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(y = (-26).dp),
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-36).dp)
+                    .size(40.dp)
+                    .pointerInput(item.id, parentW, parentH) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                isInteracting = true
+                                isRotating = true
+                                rotateStartAngle = rotDeg
+                            },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                // Compute smooth angle delta using radial tangent around bottom center of handle
+                                val dx = amount.x
+                                val radiusPx = (hDp.value * density.density * 0.5f + 26f * density.density).coerceAtLeast(48f)
+                                val dDeg = (dx / radiusPx) * (180f / PI.toFloat())
+                                var next = (rotateStartAngle + dDeg) % 360f
+                                if (next < 0f) next += 360f
+                                rotateStartAngle = next
+                                // Gentle magnetic snap detent at 45° multiples
+                                val snapped = listOf(0f, 45f, 90f, 135f, 180f, 225f, 270f, 315f, 360f)
+                                    .firstOrNull { abs(next - it) < 4.5f }
+                                if (snapped != null && abs(rotDeg - (snapped % 360f)) > 1f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                rotDeg = (snapped ?: next) % 360f
+                            },
+                            onDragEnd = { commit() },
+                            onDragCancel = { commit() },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
-                    Icon(
-                        imageVector = if (item.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                        contentDescription = "Lock",
-                        modifier = Modifier.size(22.dp).clickable { onUpdate(item.copy(locked = !item.locked)) }.padding(3.dp),
-                    )
+                // Stem line
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .size(width = 1.5.dp, height = 16.dp)
+                        .background(primaryColor),
+                )
+                // Handle circle
+                Surface(
+                    shape = CircleShape,
+                    color = primaryColor,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.align(Alignment.TopCenter).size(24.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.RotateRight, "Rotate", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
                 }
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.errorContainer, shadowElevation = 2.dp, modifier = Modifier.padding(start = 4.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Delete overlay",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(22.dp).clickable(onClick = onDelete).padding(3.dp),
+            }
+
+            // Live Angle Readout Badge while rotating
+            if (isRotating) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.align(Alignment.TopCenter).offset(y = (-64).dp),
+                ) {
+                    Text(
+                        text = "${rotDeg.roundToInt()}°",
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
 
-            if (!item.locked) {
+            // 4 Corner Smooth Resize Handles
+            val corners = listOf(
+                CornerHandle.TL to Alignment.TopStart,
+                CornerHandle.TR to Alignment.TopEnd,
+                CornerHandle.BL to Alignment.BottomStart,
+                CornerHandle.BR to Alignment.BottomEnd,
+            )
+            corners.forEach { (corner, align) ->
+                val ox = if (corner == CornerHandle.TL || corner == CornerHandle.BL) (-16).dp else 16.dp
+                val oy = if (corner == CornerHandle.TL || corner == CornerHandle.TR) (-16).dp else 16.dp
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .pointerInput(item.id, parentW, parentH) {
+                        .align(align)
+                        .offset(x = ox, y = oy)
+                        .size(34.dp)
+                        .pointerInput(item.id, corner, parentW, parentH) {
                             detectDragGestures(
+                                onDragStart = { isInteracting = true },
                                 onDrag = { change, amount ->
                                     change.consume()
-                                    sizeW = (sizeW + amount.x / parentW).coerceIn(0.08f, 0.96f)
-                                    sizeH = (sizeH + amount.y / parentH).coerceIn(0.05f, 0.85f)
+                                    applyResizeDelta(corner, amount.x, amount.y)
                                 },
-                                onDragEnd = { onUpdate(item.copy(wFrac = sizeW, hFrac = sizeH)) },
+                                onDragEnd = { commit() },
+                                onDragCancel = { commit() },
                             )
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.OpenWith, "Resize", tint = Color.White, modifier = Modifier.size(13.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(2.2.dp, primaryColor, CircleShape),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
+    when (item.kind) {
+        OverlayKind.REDACTION -> Box(Modifier.fillMaxSize().background(Color.Black))
+        OverlayKind.SIGNATURE, OverlayKind.IMAGE -> {
+            bmp?.let { b ->
+                Image(bitmap = b.asImageBitmap(), contentDescription = item.kind.label, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
+        OverlayKind.STAMP -> {
+            Box(
+                Modifier.fillMaxSize().border(2.dp, Color(item.strokeArgb), RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(item.text.uppercase().ifBlank { "STAMP" }, color = Color(item.strokeArgb), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+        OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT -> {
+            val bg = if (item.kind == OverlayKind.STICKY_NOTE && (item.fillArgb ushr 24) == 0) Color(0xFFFFF4B8) else Color(item.fillArgb)
+            Box(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(bg).border(1.2.dp, Color(item.strokeArgb), RoundedCornerShape(8.dp)).padding(6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(item.text.ifBlank { item.kind.label }, fontSize = 12.sp, color = Color(item.textColorArgb), textAlign = TextAlign.Start)
+            }
+        }
+        else -> {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stroke = Stroke(width = item.strokeWidthDp.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val sc = Color(item.strokeArgb)
+                val fc = Color(item.fillArgb)
+                val hasFill = (item.fillArgb ushr 24) > 0
+                when (item.kind) {
+                    OverlayKind.RECT -> { if (hasFill) drawRect(fc); drawRect(sc, style = stroke) }
+                    OverlayKind.ROUNDED_RECT -> { if (hasFill) drawRoundRect(fc, cornerRadius = CornerRadius(12.dp.toPx())); drawRoundRect(sc, cornerRadius = CornerRadius(12.dp.toPx()), style = stroke) }
+                    OverlayKind.CIRCLE -> { if (hasFill) drawOval(fc); drawOval(sc, style = stroke) }
+                    OverlayKind.TRIANGLE -> {
+                        val p = Path().apply { moveTo(size.width / 2f, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+                        if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.DIAMOND -> {
+                        val p = Path().apply { moveTo(size.width / 2f, 0f); lineTo(size.width, size.height / 2f); lineTo(size.width / 2f, size.height); lineTo(0f, size.height / 2f); close() }
+                        if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.STAR -> {
+                        val p = Path()
+                        val cx = size.width / 2f; val cy = size.height / 2f
+                        for (i in 0 until 10) {
+                            val a = Math.toRadians(-90.0 + i * 36.0)
+                            val f = if (i % 2 == 0) 1f else 0.44f
+                            val x = cx + (cos(a) * cx * f).toFloat()
+                            val y = cy + (sin(a) * cy * f).toFloat()
+                            if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                        }
+                        p.close()
+                        if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.ARROW -> {
+                        drawLine(sc, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), strokeWidth = stroke.width)
+                        val h = minOf(size.height * 0.4f, 14.dp.toPx())
+                        drawLine(sc, Offset(size.width, size.height / 2f), Offset(size.width - h, size.height / 2f - h * 0.7f), strokeWidth = stroke.width)
+                        drawLine(sc, Offset(size.width, size.height / 2f), Offset(size.width - h, size.height / 2f + h * 0.7f), strokeWidth = stroke.width)
+                    }
+                    OverlayKind.LINE -> drawLine(sc, Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = stroke.width)
+                    else -> Unit
                 }
             }
         }

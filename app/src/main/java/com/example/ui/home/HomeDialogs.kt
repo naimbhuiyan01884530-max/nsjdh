@@ -63,18 +63,133 @@ import com.example.ui.theme.resolveFontFamily
 
 @Composable
 fun TemplatesDialog(
-    onSelect: (TemplateKind) -> Unit,
+    defaultPageSize: PageSizePreset = PageSizePreset.A4,
+    onSelect: (TemplateKind, com.example.data.model.PageSetup) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val s = LocalUiStrings.current
+    var selectedTemplate by remember { mutableStateOf(TemplateKind.BLANK) }
+    var pageSize by remember { mutableStateOf(defaultPageSize) }
+    var orientation by remember { mutableStateOf(com.example.data.model.PageOrientation.PORTRAIT) }
+    var margins by remember { mutableStateOf(com.example.data.model.PageMarginsPreset.NORMAL) }
+    var columns by remember { mutableStateOf(1) }
+    var stationery by remember { mutableStateOf(com.example.data.model.StationeryStyle.BLANK) }
+    val previewSetup = remember(pageSize, orientation, margins, columns, stationery) {
+        com.example.data.model.PageSetup(
+            pageSize = pageSize,
+            orientation = orientation,
+            margins = margins,
+            columns = columns,
+            stationery = stationery,
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(s.newDoc) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(s.newDoc, modifier = Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        "${pageSize.label} • ${previewSetup.effWidthPt()}×${previewSetup.effHeightPt()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Live Mini Page Ratio Preview
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val ratio = previewSetup.effWidthPt().toFloat() / previewSetup.effHeightPt().coerceAtLeast(1)
+                    val boxH = if (ratio > 1f) 46.dp else 64.dp
+                    val boxW = (boxH.value * ratio).dp.coerceIn(36.dp, 82.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(boxW, boxH)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxWidth().height(boxH - 4.dp)) {
+                            drawRect(androidx.compose.ui.graphics.Color(0xFF2B579A).copy(alpha = 0.25f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                            val pad = (previewSetup.effLeftPt() / previewSetup.effWidthPt()) * size.width
+                            val mRectW = (size.width - pad * 2).coerceAtLeast(6f)
+                            val mRectH = (size.height - pad * 2).coerceAtLeast(6f)
+                            drawRect(
+                                androidx.compose.ui.graphics.Color(0xFF2B579A).copy(alpha = 0.14f),
+                                topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
+                                size = androidx.compose.ui.geometry.Size(mRectW, mRectH),
+                            )
+                            if (columns > 1) {
+                                val step = mRectW / columns
+                                for (c in 1 until columns) {
+                                    drawLine(
+                                        androidx.compose.ui.graphics.Color(0xFF2B579A).copy(alpha = 0.45f),
+                                        androidx.compose.ui.geometry.Offset(pad + c * step, pad),
+                                        androidx.compose.ui.geometry.Offset(pad + c * step, pad + mRectH),
+                                        1.2f,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                        Text(selectedTemplate.title, style = MaterialTheme.typography.titleSmall)
+                        Text("${orientation.label} • ${margins.label} • ${columns} Col", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stationery.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+
+                // Page Size Row
+                Text(s.pageSize, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PageSizePreset.entries.forEach { sz ->
+                        FilterChip(selected = pageSize == sz, onClick = { pageSize = sz }, label = { Text(sz.label) })
+                    }
+                }
+
+                // Orientation & Columns
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.data.model.PageOrientation.entries.forEach { o ->
+                        FilterChip(selected = orientation == o, onClick = { orientation = o }, label = { Text(o.label) })
+                    }
+                    listOf(1, 2, 3).forEach { c ->
+                        FilterChip(selected = columns == c, onClick = { columns = c }, label = { Text("${c}C") })
+                    }
+                }
+
+                // Margins & Stationery
+                Text(s.margins, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.data.model.PageMarginsPreset.entries.forEach { m ->
+                        FilterChip(selected = margins == m, onClick = { margins = m }, label = { Text(m.label) })
+                    }
+                }
+
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.data.model.StationeryStyle.entries.forEach { st ->
+                        FilterChip(selected = stationery == st, onClick = { stationery = st }, label = { Text(st.label) })
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Template Cards
                 TemplateKind.entries.chunked(2).forEach { pair ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pair.forEach { kind ->
+                            val isSel = selectedTemplate == kind
                             val icon = when (kind) {
                                 TemplateKind.BLANK -> Icons.Outlined.Description
                                 TemplateKind.LETTER -> Icons.Outlined.Email
@@ -90,23 +205,23 @@ fun TemplatesDialog(
                             }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelect(kind); onDismiss() },
+                                    .clickable { selectedTemplate = kind },
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(icon, kind.title, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(19.dp))
-                                    }
+                                    Icon(
+                                        icon,
+                                        kind.title,
+                                        tint = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                     Text(kind.title, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
@@ -116,7 +231,12 @@ fun TemplatesDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(s.close) } },
+        confirmButton = {
+            Button(onClick = { onSelect(selectedTemplate, previewSetup); onDismiss() }) {
+                Text(s.add)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.close) } },
     )
 }
 

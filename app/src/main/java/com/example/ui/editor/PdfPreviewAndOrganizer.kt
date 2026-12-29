@@ -122,7 +122,7 @@ fun LivePdfPreviewScreen(
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, strings.close) }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(strings.preview, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("$pageCount pages  •  ${(zoom * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${document.pageSetup.pageSize.label} (${document.pageSetup.effWidthPt()}×${document.pageSetup.effHeightPt()})  •  ${pageCount}p  •  ${(zoom * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = onSavePdf) { Icon(Icons.Outlined.Download, strings.save) }
                 IconButton(onClick = onPrint) { Icon(Icons.Outlined.Print, strings.print) }

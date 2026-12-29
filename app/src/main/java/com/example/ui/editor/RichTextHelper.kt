@@ -14,7 +14,12 @@ import com.example.data.model.DocBlock
 import com.example.data.model.FindMatch
 import com.example.data.model.InlineStyle
 import com.example.data.model.TextSpanRange
+import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.bengaliFallbackFor
+import com.example.ui.theme.isBengaliChar
+import com.example.ui.theme.isMathSymbolChar
 import com.example.ui.theme.resolveFontFamily
+import com.example.ui.theme.resolveFontSpec
 
 object RichTextHelper {
 
@@ -28,6 +33,25 @@ object RichTextHelper {
         if (text.isEmpty()) return AnnotatedString("")
         return buildAnnotatedString {
             append(text)
+            val baseSpec = resolveFontSpec(block.defaultFontFamily)
+            // Apply automatic bundled Bengali & Math fallback for runs where primary font lacks glyphs
+            if (!baseSpec.supportsBengali) {
+                var i = 0
+                val bnFamily = bengaliFallbackFor(block.defaultFontFamily)
+                while (i < text.length) {
+                    if (isBengaliChar(text[i])) {
+                        val s = i
+                        while (i < text.length && (isBengaliChar(text[i]) || text[i] == '\u200C' || text[i] == '\u200D')) i++
+                        addStyle(SpanStyle(fontFamily = bnFamily), s, i)
+                    } else if (isMathSymbolChar(text[i]) && baseSpec.category == com.example.ui.theme.FontCategory.HANDWRITING) {
+                        val s = i
+                        while (i < text.length && isMathSymbolChar(text[i])) i++
+                        addStyle(SpanStyle(fontFamily = InterFontFamily), s, i)
+                    } else {
+                        i++
+                    }
+                }
+            }
             for (span in block.spans) {
                 val start = span.start.coerceIn(0, text.length)
                 val end = span.end.coerceIn(start, text.length)
@@ -41,6 +65,12 @@ object RichTextHelper {
                     0 -> null
                     1 -> decorations[0]
                     else -> TextDecoration.combine(decorations)
+                }
+                val spanFont = st.fontFamily?.let { key ->
+                    val spSpec = resolveFontSpec(key)
+                    if (!spSpec.supportsBengali && text.substring(start, end).any(::isBengaliChar)) {
+                        bengaliFallbackFor(key)
+                    } else resolveFontFamily(key)
                 }
                 addStyle(
                     style = SpanStyle(
@@ -60,7 +90,7 @@ object RichTextHelper {
                         background = if (st.highlightArgb != null && (st.highlightArgb ushr 24) > 0) {
                             Color(st.highlightArgb)
                         } else Color.Unspecified,
-                        fontFamily = st.fontFamily?.let { resolveFontFamily(it) },
+                        fontFamily = spanFont,
                         fontSize = when {
                             st.fontSizeSp != null -> st.fontSizeSp.sp
                             st.superscript || st.subscript -> (block.defaultFontSizeSp * 0.72f).sp

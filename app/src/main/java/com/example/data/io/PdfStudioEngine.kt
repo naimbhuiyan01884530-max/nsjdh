@@ -241,6 +241,7 @@ object PdfStudioEngine {
             )
             canvas.save()
             if (o.rotationDeg != 0f) canvas.rotate(o.rotationDeg, rect.centerX(), rect.centerY())
+            if (o.flipH || o.flipV) canvas.scale(if (o.flipH) -1f else 1f, if (o.flipV) -1f else 1f, rect.centerX(), rect.centerY())
             val alpha = (o.opacity.coerceIn(0.05f, 1f) * 255).toInt()
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = o.fillArgb

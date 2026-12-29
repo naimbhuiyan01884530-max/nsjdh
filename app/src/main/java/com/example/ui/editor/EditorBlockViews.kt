@@ -137,11 +137,12 @@ fun ParagraphBlockItem(
     onTextChange: (String, TextRange) -> Unit,
     onMergeWithPrevious: () -> Unit,
     onToggleChecklist: () -> Unit,
+    isActive: Boolean = false,
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val focusRequester = remember(block.id) { FocusRequester() }
 
-    val annotated = remember(block.text, block.spans, matches, activeMatch, primary) {
+    val annotated = remember(block.text, block.spans, block.defaultFontFamily, matches, activeMatch, primary) {
         RichTextHelper.buildAnnotatedString(block, matches, activeMatch, primary)
     }
 
@@ -232,6 +233,26 @@ fun ParagraphBlockItem(
             )
         }
 
+        val activeRailAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isActive) 1f else 0f,
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+            ),
+            label = "active_rail_alpha",
+        )
+        if (isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT) {
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height(22.dp)
+                    .padding(top = 2.dp)
+                    .alpha(activeRailAlpha)
+                    .background(if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+            )
+            Spacer(Modifier.width(5.dp))
+        }
+
         if (isQuoteOrCallout || block.borderStyle == ParagraphBorderStyle.LEFT_ACCENT) {
             Box(
                 modifier = Modifier
@@ -310,7 +331,8 @@ fun ParagraphBlockItem(
                 else onFocused(updated.selection)
             },
             textStyle = textStyle,
-            cursorBrush = SolidColor(primary),
+            readOnly = block.locked,
+            cursorBrush = SolidColor(if (block.locked) Color.Transparent else primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
                 .weight(1f)

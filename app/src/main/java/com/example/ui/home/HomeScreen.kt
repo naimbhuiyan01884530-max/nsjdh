@@ -315,7 +315,11 @@ fun HomeScreen(
         }
     }
 
-    if (showTemplates) TemplatesDialog({ kind -> viewModel.createFromTemplate(kind, onOpenDocument) }) { showTemplates = false }
+    if (showTemplates) TemplatesDialog(
+        defaultPageSize = state.preferences.defaultPageSize,
+        onSelect = { kind, setup -> viewModel.createFromTemplate(kind, setup, onOpenDocument) },
+        onDismiss = { showTemplates = false },
+    )
     if (showSettings) SettingsDialog(
         prefs = state.preferences,
         onThemeChange = viewModel::setThemeMode,

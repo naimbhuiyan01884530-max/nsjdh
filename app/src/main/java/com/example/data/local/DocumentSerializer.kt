@@ -102,6 +102,7 @@ object DocumentSerializer {
             put("ruler", setup.showRuler)
             put("grid", setup.showGridlines)
             put("lineNums", setup.showLineNumbers)
+            put("snap", setup.snapEnabled)
         })
 
         root.put("blocks", JSONArray().apply { doc.blocks.forEach { put(blockToJson(it)) } })
@@ -140,6 +141,8 @@ object DocumentSerializer {
                     put("sw", o.strokeWidthDp.toDouble()); put("op", o.opacity.toDouble())
                     if (o.fileName != null) put("file", o.fileName)
                     put("z", o.zIndex); put("lock", o.locked)
+                    if (o.flipH) put("fh", true); if (o.flipV) put("fv", true)
+                    if (o.aspectLocked) put("al", true)
                 })
             }
         })
@@ -178,6 +181,7 @@ object DocumentSerializer {
             put("ff", block.defaultFontFamily); put("fs", block.defaultFontSizeSp.toDouble())
             if (block.shadingColorArgb != null) put("shade", block.shadingColorArgb)
             put("pbdr", block.borderStyle.name); put("dcap", block.dropCap)
+            if (block.locked) put("lock", true)
             if (block.spans.isNotEmpty()) {
                 put("spans", JSONArray().apply {
                     block.spans.forEach { span ->
@@ -294,6 +298,7 @@ object DocumentSerializer {
             showRuler = so.optBoolean("ruler", false),
             showGridlines = so.optBoolean("grid", false),
             showLineNumbers = so.optBoolean("lineNums", false),
+            snapEnabled = so.optBoolean("snap", true),
         ) else PageSetup()
 
         val blocks = mutableListOf<DocBlock>()
@@ -345,6 +350,9 @@ object DocumentSerializer {
                         fileName = if (o.has("file")) o.optString("file") else null,
                         zIndex = o.optInt("z", i),
                         locked = o.optBoolean("lock", false),
+                        flipH = o.optBoolean("fh", false),
+                        flipV = o.optBoolean("fv", false),
+                        aspectLocked = o.optBoolean("al", false),
                     )
                 )
             }
@@ -437,6 +445,7 @@ object DocumentSerializer {
                 shadingColorArgb = if (obj.has("shade")) obj.optInt("shade") else null,
                 borderStyle = enumOrDefault(obj.optString("pbdr"), ParagraphBorderStyle.NONE),
                 dropCap = obj.optBoolean("dcap", false),
+                locked = obj.optBoolean("lock", false),
             )
         }
         "tbl" -> {

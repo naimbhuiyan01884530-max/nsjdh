@@ -114,14 +114,19 @@ class HomeViewModel(
     fun setSort(mode: SortMode) { sortFlow.value = mode }
     fun clearStatusMessage() { statusFlow.value = null }
 
-    fun createFromTemplate(kind: TemplateKind, onCreated: (String) -> Unit) {
+    fun createFromTemplate(
+        kind: TemplateKind,
+        customPageSetup: com.example.data.model.PageSetup? = null,
+        onCreated: (String) -> Unit,
+    ) {
         viewModelScope.launch {
             val prefs = uiState.value.preferences
             val doc = repository.createFromTemplate(
                 kind = kind,
                 defaultFont = prefs.defaultFont,
-                defaultPageSize = prefs.defaultPageSize,
+                defaultPageSize = customPageSetup?.pageSize ?: prefs.defaultPageSize,
                 folderId = if (tabFlow.value == HomeTab.FOLDERS) folderIdFlow.value else null,
+                customPageSetup = customPageSetup,
             )
             onCreated(doc.id)
         }

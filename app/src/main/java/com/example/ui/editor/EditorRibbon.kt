@@ -1,6 +1,10 @@
 package com.example.ui.editor
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
@@ -13,15 +17,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,17 +37,23 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.BorderOuter
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.outlined.FormatAlignJustify
 import androidx.compose.material.icons.outlined.FormatBold
@@ -69,8 +75,11 @@ import androidx.compose.material.icons.outlined.InsertPageBreak
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NoteAlt
@@ -79,7 +88,6 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.SnippetFolder
 import androidx.compose.material.icons.outlined.Spellcheck
 import androidx.compose.material.icons.outlined.Straighten
@@ -101,16 +109,23 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -135,11 +150,17 @@ import com.example.data.model.RibbonTab
 import com.example.data.model.StationeryStyle
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalUiStrings
-import com.example.ui.theme.AvailableDocFonts
+import com.example.ui.theme.DocFontSpecs
 import com.example.ui.theme.DocumentHighlightColors
 import com.example.ui.theme.DocumentTextColors
+import com.example.ui.theme.FontCategory
 import com.example.ui.theme.PagePaperColors
 import com.example.ui.theme.resolveFontFamily
+
+private val RubberSpring = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
 
 @Composable
 fun WordRibbonContainer(
@@ -168,6 +189,7 @@ fun WordRibbonContainer(
     onOpenComments: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenOutline: () -> Unit,
+    onOpenLayers: () -> Unit,
     onStartDictation: () -> Unit,
 ) {
     val activeStyle = state.activeStyle
@@ -177,15 +199,12 @@ fun WordRibbonContainer(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .imePadding()
-            .windowInsetsPadding(WindowInsets.navigationBars),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Quick Formatting Bar (above keyboard)
+            // Quick Formatting Bar (above keyboard — elastic active feedback!)
             Row(
                 modifier = Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -201,6 +220,12 @@ fun WordRibbonContainer(
                         onClick = {
                             viewModel.setToolMode(if (state.toolMode == EditorToolMode.INK) EditorToolMode.TEXT else EditorToolMode.INK)
                         },
+                    )
+                    QuickIconToggle(
+                        icon = Icons.Outlined.Layers,
+                        desc = "Layers",
+                        selected = false,
+                        onClick = onOpenLayers,
                     )
                     VerticalMiniDivider()
                     QuickIconToggle(Icons.Outlined.FormatBold, "Bold", activeStyle.bold, onClick = viewModel::toggleBold)
@@ -224,18 +249,30 @@ fun WordRibbonContainer(
                     onClick = { viewModel.setRibbonExpanded(!state.ribbonExpanded) },
                     modifier = Modifier.testTag("toggle_ribbon_button"),
                 ) {
+                    val rot by animateFloatAsState(
+                        targetValue = if (state.ribbonExpanded) 180f else 0f,
+                        animationSpec = RubberSpring,
+                        label = "ribbon_chevron_rot",
+                    )
                     Icon(
-                        imageVector = if (state.ribbonExpanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
                         contentDescription = if (state.ribbonExpanded) "Collapse ribbon" else "Expand ribbon",
                         tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.graphicsLayer { rotationZ = rot },
                     )
                 }
             }
 
-            AnimatedVisibility(visible = state.ribbonExpanded, enter = expandVertically(), exit = shrinkVertically()) {
+            // Smooth spring-damped expandable drawer (decoupled from imePadding fighting!)
+            AnimatedVisibility(
+                visible = state.ribbonExpanded,
+                enter = expandVertically(spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)),
+                exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)),
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
+                    // Rubber-elastic Ribbon Tab Strip
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -250,18 +287,37 @@ fun WordRibbonContainer(
                                 RibbonTab.REVIEW -> s.tabReview
                                 RibbonTab.VIEW -> s.tabView
                             }
+                            val bgColor by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "tab_bg",
+                            )
+                            val txtColor by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                label = "tab_txt",
+                            )
+                            val tabScale by animateFloatAsState(
+                                targetValue = if (selected) 1.05f else 0.96f,
+                                animationSpec = RubberSpring,
+                                label = "tab_scale",
+                            )
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp),
+                                color = bgColor,
                                 modifier = Modifier
+                                    .graphicsLayer {
+                                        scaleX = tabScale
+                                        scaleY = tabScale
+                                    }
                                     .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { viewModel.setRibbonTab(tab) }
                                     .testTag("ribbon_tab_${tab.name.lowercase()}"),
                             ) {
                                 Text(
                                     text = lbl,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                                    color = txtColor,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 )
                             }
@@ -271,7 +327,11 @@ fun WordRibbonContainer(
                     HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
                     Column(
-                        modifier = Modifier.fillMaxWidth().height(248.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(256.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         when (state.activeRibbonTab) {
@@ -294,10 +354,10 @@ fun WordRibbonContainer(
                                 onOpenSymbols = onOpenSymbols,
                                 onOpenComments = onOpenComments,
                             )
-                            RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures)
+                            RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers)
                             RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout)
                             RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation)
-                            RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline)
+                            RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline, onOpenLayers)
                         }
                     }
                 }
@@ -313,11 +373,71 @@ private fun HomeRibbonContent(state: EditorUiState, viewModel: EditorViewModel, 
     val s = LocalUiStrings.current
     val currentFont = activeStyle.fontFamily ?: activeP?.defaultFontFamily ?: "Inter"
     val currentSize = (activeStyle.fontSizeSp ?: activeP?.defaultFontSizeSp ?: 14f).toInt()
+    var selectedFontCat by remember { mutableStateOf(FontCategory.ALL) }
+    var fontSearch by remember { mutableStateOf("") }
 
-    RibbonSectionLabel(s.font)
+    val filteredFonts = remember(selectedFontCat, fontSearch) {
+        DocFontSpecs.filter { spec ->
+            (selectedFontCat == FontCategory.ALL || spec.category == selectedFontCat) &&
+                (fontSearch.isBlank() || spec.key.contains(fontSearch.trim(), ignoreCase = true))
+        }
+    }
+
+    // Active Paragraph Quick Action Strip (Duplicate, Move Up/Down, Lock, Clear)
+    if (activeP != null) {
+        RibbonSectionLabel("${s.paragraph} Actions")
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            QuickIconToggle(Icons.Outlined.ContentCopy, s.duplicate, false) { viewModel.duplicateBlock(activeP.id) }
+            QuickIconToggle(Icons.Outlined.ArrowUpward, "Move up", false) { viewModel.moveBlockUp(activeP.id) }
+            QuickIconToggle(Icons.Outlined.ArrowDownward, "Move down", false) { viewModel.moveBlockDown(activeP.id) }
+            QuickIconToggle(
+                if (activeP.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                if (activeP.locked) s.unlock else s.lock,
+                activeP.locked,
+            ) { viewModel.toggleParagraphLock(activeP.id) }
+            QuickIconToggle(Icons.Outlined.DeleteSweep, s.clear, false, enabled = !activeP.locked) { viewModel.clearParagraphText(activeP.id) }
+        }
+    }
+
+    // Bundled Font Studio (33 Offline Fonts + Category Tabs + Search + Recent!)
+    RibbonSectionLabel("${s.font} (${DocFontSpecs.size})")
+    OutlinedTextField(
+        value = fontSearch,
+        onValueChange = { fontSearch = it },
+        placeholder = { Text("Search fonts…", fontSize = 12.sp) },
+        leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(16.dp)) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+    )
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AvailableDocFonts.forEach { font ->
-            FilterChip(selected = currentFont == font, onClick = { viewModel.setFontFamily(font) }, label = { Text(font, fontFamily = resolveFontFamily(font), fontSize = 12.sp) })
+        FontCategory.entries.forEach { cat ->
+            FilterChip(
+                selected = selectedFontCat == cat,
+                onClick = { selectedFontCat = cat },
+                label = { Text(if (s.lang == AppLanguage.BN) cat.labelBn else cat.labelEn, fontSize = 11.5.sp) },
+            )
+        }
+    }
+    if (fontSearch.isBlank() && selectedFontCat == FontCategory.ALL && state.recentFonts.isNotEmpty()) {
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("★", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+            state.recentFonts.forEach { font ->
+                FilterChip(
+                    selected = currentFont == font,
+                    onClick = { viewModel.setFontFamily(font) },
+                    label = { Text(font, fontFamily = resolveFontFamily(font), fontSize = 12.sp) },
+                )
+            }
+        }
+    }
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        filteredFonts.forEach { spec ->
+            val previewLabel = if (spec.supportsBengali) "${spec.key} অআ" else spec.key
+            FilterChip(
+                selected = currentFont == spec.key,
+                onClick = { viewModel.setFontFamily(spec.key) },
+                label = { Text(previewLabel, fontFamily = resolveFontFamily(spec.key), fontSize = 12.5.sp) },
+            )
         }
     }
 
@@ -485,19 +605,13 @@ private fun DrawRibbonContent(
     onOpenDrawing: () -> Unit,
     onOpenShapes: () -> Unit,
     onOpenSignatures: () -> Unit,
+    onOpenLayers: () -> Unit,
 ) {
     val s = LocalUiStrings.current
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(
-            selected = state.toolMode == EditorToolMode.TEXT,
-            onClick = { viewModel.setToolMode(EditorToolMode.TEXT) },
-            label = { Text(s.textMode) },
-        )
-        FilterChip(
-            selected = state.toolMode == EditorToolMode.INK,
-            onClick = { viewModel.setToolMode(EditorToolMode.INK) },
-            label = { Text(s.inkMode) },
-        )
+        FilterChip(selected = state.toolMode == EditorToolMode.TEXT, onClick = { viewModel.setToolMode(EditorToolMode.TEXT) }, label = { Text(s.textMode) })
+        FilterChip(selected = state.toolMode == EditorToolMode.INK, onClick = { viewModel.setToolMode(EditorToolMode.INK) }, label = { Text(s.inkMode) })
+        FilterChip(selected = state.toolMode == EditorToolMode.OVERLAY, onClick = { viewModel.setToolMode(EditorToolMode.OVERLAY) }, label = { Text(s.overlayMode) })
     }
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         InkTool.entries.forEach { tool ->
@@ -526,9 +640,10 @@ private fun DrawRibbonContent(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         RibbonActionTile(Icons.AutoMirrored.Outlined.Undo, s.undo, Modifier.weight(1f), viewModel::undoLastStroke)
         RibbonActionTile(Icons.Outlined.FormatClear, s.clear, Modifier.weight(1f)) { viewModel.clearPageInk(state.activePdfPageIndex) }
-        RibbonActionTile(Icons.Outlined.Draw, s.drawPad, Modifier.weight(1f), onOpenDrawing)
+        RibbonActionTile(Icons.Outlined.Layers, "Layers", Modifier.weight(1f), onOpenLayers)
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RibbonActionTile(Icons.Outlined.Draw, s.drawPad, Modifier.weight(1f), onOpenDrawing)
         RibbonActionTile(Icons.Outlined.Category, s.shape, Modifier.weight(1f), onOpenShapes)
         RibbonActionTile(Icons.Outlined.Brush, s.signature, Modifier.weight(1f), onOpenSignatures)
     }
@@ -547,6 +662,13 @@ private fun LayoutRibbonContent(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         RibbonActionTile(Icons.Outlined.BorderOuter, "${s.margins} / ${s.pageBorder}", Modifier.weight(1f), onOpenCustomLayout)
         RibbonActionTile(Icons.Outlined.TextFields, s.headerFooter, Modifier.weight(1f), onOpenHeaderFooter)
+    }
+
+    RibbonSectionLabel("${s.pageSize} (${setup.effWidthPt()}×${setup.effHeightPt()} pt)")
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PageSizePreset.entries.forEach { sz ->
+            FilterChip(selected = setup.pageSize == sz && !setup.useCustomSize, onClick = { viewModel.updatePageSetup { it.copy(pageSize = sz, useCustomSize = false) } }, label = { Text(sz.label, fontSize = 11.5.sp) })
+        }
     }
 
     RibbonSectionLabel(s.margins)
@@ -568,19 +690,12 @@ private fun LayoutRibbonContent(
     }
 
     RibbonSectionLabel(s.columns)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(1, 2, 3).forEach { col ->
             FilterChip(selected = setup.columns == col, onClick = { viewModel.updatePageSetup { it.copy(columns = col) } }, label = { Text("$col Col") })
         }
         PageOrientation.entries.forEach { o ->
             FilterChip(selected = setup.orientation == o, onClick = { viewModel.updatePageSetup { it.copy(orientation = o) } }, label = { Text(o.label, fontSize = 11.5.sp) })
-        }
-    }
-
-    RibbonSectionLabel(s.pageSize)
-    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        PageSizePreset.entries.forEach { sz ->
-            FilterChip(selected = setup.pageSize == sz, onClick = { viewModel.updatePageSetup { it.copy(pageSize = sz, useCustomSize = false) } }, label = { Text(sz.label, fontSize = 11.5.sp) })
         }
     }
 
@@ -600,8 +715,8 @@ private fun LayoutRibbonContent(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(s.pageNum, style = MaterialTheme.typography.labelMedium)
         Switch(checked = setup.showPageNumbers, onCheckedChange = { c -> viewModel.updatePageSetup { it.copy(showPageNumbers = c) } })
-        Text(s.lineNumbers, style = MaterialTheme.typography.labelMedium)
-        Switch(checked = setup.showLineNumbers, onCheckedChange = { c -> viewModel.updatePageSetup { it.copy(showLineNumbers = c) } })
+        Text("Snap", style = MaterialTheme.typography.labelMedium)
+        Switch(checked = setup.snapEnabled, onCheckedChange = { c -> viewModel.updatePageSetup { it.copy(snapEnabled = c) } })
     }
 }
 
@@ -643,6 +758,7 @@ private fun ViewRibbonContent(
     themeMode: AppThemeMode,
     viewModel: EditorViewModel,
     onOpenOutline: () -> Unit,
+    onOpenLayers: () -> Unit,
 ) {
     val s = LocalUiStrings.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -650,6 +766,7 @@ private fun ViewRibbonContent(
         if (state.document.sourcePdfFile != null) {
             RibbonActionTile(Icons.Outlined.ViewColumn, s.pageOrganizer, Modifier.weight(1f)) { viewModel.setShowOrganizerScreen(true) }
         }
+        RibbonActionTile(Icons.Outlined.Layers, "Layers", Modifier.weight(1f), onOpenLayers)
         RibbonActionTile(Icons.Outlined.Visibility, s.focusMode, Modifier.weight(1f), viewModel::toggleFocusMode)
     }
 
@@ -658,6 +775,25 @@ private fun ViewRibbonContent(
         EditorViewMode.entries.forEach { mode ->
             val icon = when (mode) { EditorViewMode.MOBILE -> Icons.Outlined.ViewHeadline; EditorViewMode.PRINT -> Icons.Outlined.Toc; EditorViewMode.READING -> Icons.Outlined.MenuBook }
             FilterChip(selected = state.viewMode == mode, onClick = { viewModel.setViewMode(mode) }, leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) }, label = { Text(mode.label, fontSize = 11.5.sp) })
+        }
+    }
+
+    RibbonSectionLabel("${s.zoom} (${(state.zoomPercent * 100).toInt()}%)")
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Slider(value = state.zoomPercent, onValueChange = viewModel::setZoom, valueRange = 0.5f..2.0f, modifier = Modifier.weight(1f))
+        TextButton(onClick = { viewModel.setZoom(1f) }) {
+            Icon(Icons.Outlined.FitScreen, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Fit", fontSize = 11.5.sp)
+        }
+    }
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { z ->
+            FilterChip(
+                selected = kotlin.math.abs(state.zoomPercent - z) < 0.04f,
+                onClick = { viewModel.setZoom(z) },
+                label = { Text("${(z * 100).toInt()}%", fontSize = 11.sp) },
+            )
         }
     }
 
@@ -680,11 +816,6 @@ private fun ViewRibbonContent(
         }
     }
 
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("${s.zoom} ${(state.zoomPercent * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-        Slider(value = state.zoomPercent, onValueChange = viewModel::setZoom, valueRange = 0.75f..1.5f, modifier = Modifier.weight(1f))
-    }
-
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         RibbonActionTile(Icons.Outlined.Straighten, s.ruler, Modifier.weight(1f)) { viewModel.updatePageSetup { it.copy(showRuler = !it.showRuler) } }
         RibbonActionTile(Icons.Outlined.GridOn, s.gridlines, Modifier.weight(1f)) { viewModel.updatePageSetup { it.copy(showGridlines = !it.showGridlines) } }
@@ -694,14 +825,30 @@ private fun ViewRibbonContent(
 
 @Composable
 private fun QuickIconToggle(icon: ImageVector, desc: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "qt_bg",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.06f else 1f,
+        animationSpec = RubberSpring,
+        label = "qt_scale",
+    )
     val tint = when {
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
         selected -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurface
     }
     Box(
-        modifier = Modifier.minimumInteractiveComponentSize().padding(2.dp).size(36.dp).clip(RoundedCornerShape(8.dp)).background(bg).clickable(enabled = enabled, onClick = onClick),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .padding(2.dp)
+            .size(36.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, desc, tint = tint, modifier = Modifier.size(20.dp)) }
 }
@@ -711,7 +858,7 @@ private fun RibbonActionTile(icon: ImageVector, label: String, modifier: Modifie
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        modifier = modifier.minimumInteractiveComponentSize().clickable(onClick = onClick),
+        modifier = modifier.minimumInteractiveComponentSize().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
     ) {
         Row(modifier = Modifier.padding(PaddingValues(horizontal = 8.dp, vertical = 9.dp)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))

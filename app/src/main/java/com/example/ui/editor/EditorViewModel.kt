@@ -103,6 +103,7 @@ data class EditorUiState(
     val activeInkOpacity: Float = 1f,
     val selectedOverlayId: String? = null,
     val activePdfPageIndex: Int = 0,
+    val recentFonts: List<String> = listOf("Inter", "Noto Sans Bengali", "Hind Siliguri", "Lora"),
     // Find & Replace Pro
     val findBarVisible: Boolean = false,
     val findQuery: String = "",
@@ -328,6 +329,7 @@ class EditorViewModel(
         val existingIdx = _uiState.value.document.blocks.indexOfFirst { it.id == blockId }
         if (existingIdx == -1) return
         val existing = _uiState.value.document.blocks[existingIdx] as? DocBlock.Paragraph ?: return
+        if (existing.locked) return
 
         if (newText.length == existing.text.length + 1) {
             val diffIdx = findSingleInsertIndex(existing.text, newText)
@@ -473,6 +475,9 @@ class EditorViewModel(
             applySpanTransform { it.copy(fontFamily = font) }
         } else {
             updateParagraph { it.copy(defaultFontFamily = font) }
+        }
+        _uiState.update { st ->
+            st.copy(recentFonts = (listOf(font) + st.recentFonts.filterNot { it == font }).take(8))
         }
     }
 
@@ -770,6 +775,70 @@ class EditorViewModel(
         )
         updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + dup) }
         _uiState.update { it.copy(selectedOverlayId = dup.id) }
+    }
+
+    fun nudgeOverlay(id: String, dx: Float, dy: Float) {
+        val src = _uiState.value.document.overlays.firstOrNull { it.id == id } ?: return
+        if (src.locked) return
+        updateOverlay(
+            src.copy(
+                xFrac = (src.xFrac + dx).coerceIn(0f, (1f - src.wFrac).coerceAtLeast(0f)),
+                yFrac = (src.yFrac + dy).coerceIn(0f, (1f - src.hFrac).coerceAtLeast(0f)),
+            )
+        )
+    }
+
+    fun centerOverlay(id: String, horizontal: Boolean = true, vertical: Boolean = true) {
+        val src = _uiState.value.document.overlays.firstOrNull { it.id == id } ?: return
+        if (src.locked) return
+        updateOverlay(
+            src.copy(
+                xFrac = if (horizontal) ((1f - src.wFrac) / 2f).coerceIn(0f, 1f) else src.xFrac,
+                yFrac = if (vertical) ((1f - src.hFrac) / 2f).coerceIn(0f, 1f) else src.yFrac,
+            )
+        )
+    }
+
+    fun toggleParagraphLock(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Paragraph) b.copy(locked = !b.locked) else b
+            })
+        }
+    }
+
+    fun clearParagraphText(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Paragraph && !b.locked) b.copy(text = "", spans = emptyList()) else b
+            })
+        }
+    }
+
+    fun jumpToPageNumber(pageNum1Based: Int) {
+        val blocks = _uiState.value.document.blocks
+        if (blocks.isEmpty()) return
+        val breaks = blocks.mapIndexedNotNull { idx, b -> if (b is DocBlock.PageBreak) idx else null }
+        val targetBlockIdx = when {
+            pageNum1Based <= 1 -> 0
+            breaks.isNotEmpty() -> {
+                val brk = breaks.getOrNull(pageNum1Based - 2) ?: breaks.last()
+                (brk + 1).coerceAtMost(blocks.lastIndex)
+            }
+            else -> {
+                val totalPages = _uiState.value.stats.estimatedPages.coerceAtLeast(1)
+                val frac = ((pageNum1Based - 1).toFloat() / totalPages).coerceIn(0f, 1f)
+                (frac * blocks.lastIndex).toInt().coerceIn(0, blocks.lastIndex)
+            }
+        }
+        val targetId = blocks[targetBlockIdx].id
+        _uiState.update {
+            it.copy(
+                activePdfPageIndex = (pageNum1Based - 1).coerceAtLeast(0),
+                scrollToBlockEvent = System.nanoTime() to targetBlockIdx,
+                activeBlockId = targetId,
+            )
+        }
     }
 
     fun convertImageBlockToOverlay(blockId: String) {
@@ -1090,7 +1159,7 @@ class EditorViewModel(
         _uiState.update { it.copy(viewMode = mode) }
         viewModelScope.launch { preferences.setDefaultViewMode(mode) }
     }
-    fun setZoom(zoom: Float) { _uiState.update { it.copy(zoomPercent = zoom.coerceIn(0.75f, 1.5f)) } }
+    fun setZoom(zoom: Float) { _uiState.update { it.copy(zoomPercent = zoom.coerceIn(0.5f, 2.0f)) } }
     fun setThemeMode(mode: AppThemeMode) { viewModelScope.launch { preferences.setThemeMode(mode) } }
     fun setLanguage(lang: AppLanguage) { viewModelScope.launch { preferences.setLanguage(lang) } }
     fun toggleFocusMode() { _uiState.update { it.copy(focusMode = !it.focusMode) } }
