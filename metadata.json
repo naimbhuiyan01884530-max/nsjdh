@@ -1,0 +1,6 @@
+{
+  "name": "WordDoc",
+  "description": "Offline mobile word processor with rich formatting, tables, images, DOCX and PDF support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

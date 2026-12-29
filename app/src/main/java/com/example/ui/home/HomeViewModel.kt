@@ -1,0 +1,208 @@
+package com.example.ui.home
+
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.WordDocApplication
+import com.example.data.local.AppPreferences
+import com.example.data.local.DocumentEntity
+import com.example.data.local.DocumentRepository
+import com.example.data.local.ExportFormat
+import com.example.data.local.FolderEntity
+import com.example.data.local.PreferencesManager
+import com.example.data.model.AppThemeMode
+import com.example.data.model.EditorViewMode
+import com.example.data.model.PageSizePreset
+import com.example.data.model.SortMode
+import com.example.data.model.TemplateKind
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class HomeTab(val label: String) {
+    RECENT("Recent"),
+    PINNED("Pinned"),
+    FOLDERS("Folders"),
+}
+
+data class HomeUiState(
+    val tab: HomeTab = HomeTab.RECENT,
+    val selectedFolderId: String? = null,
+    val searchQuery: String = "",
+    val sortMode: SortMode = SortMode.MODIFIED,
+    val documents: List<DocumentEntity> = emptyList(),
+    val folders: List<FolderEntity> = emptyList(),
+    val preferences: AppPreferences = AppPreferences(),
+)
+
+class HomeViewModel(
+    private val repository: DocumentRepository,
+    private val preferences: PreferencesManager,
+) : ViewModel() {
+
+    private val tabFlow = MutableStateFlow(HomeTab.RECENT)
+    private val folderIdFlow = MutableStateFlow<String?>(null)
+    private val searchFlow = MutableStateFlow("")
+    private val sortFlow = MutableStateFlow(SortMode.MODIFIED)
+
+    private val uiFilterFlow = combine(tabFlow, folderIdFlow, searchFlow, sortFlow) { tab, folderId, query, sort ->
+        FilterState(tab, folderId, query, sort)
+    }
+
+    val uiState: StateFlow<HomeUiState> = combine(
+        uiFilterFlow,
+        repository.documentsFlow,
+        repository.foldersFlow,
+        preferences.preferencesFlow,
+    ) { filter, allDocs, folders, prefs ->
+        val filtered = allDocs
+            .filter { doc ->
+                when (filter.tab) {
+                    HomeTab.RECENT -> true
+                    HomeTab.PINNED -> doc.isPinned
+                    HomeTab.FOLDERS -> if (filter.folderId != null) doc.folderId == filter.folderId else true
+                }
+            }
+            .filter { doc ->
+                val q = filter.query.trim()
+                q.isEmpty() || doc.title.contains(q, ignoreCase = true) || doc.previewText.contains(q, ignoreCase = true)
+            }
+            .let { list ->
+                when (filter.sort) {
+                    SortMode.MODIFIED -> list.sortedWith(compareByDescending<DocumentEntity> { it.isPinned }.thenByDescending { it.updatedAt })
+                    SortMode.TITLE -> list.sortedBy { it.title.lowercase() }
+                    SortMode.WORD_COUNT -> list.sortedByDescending { it.wordCount }
+                }
+            }
+
+        HomeUiState(
+            tab = filter.tab,
+            selectedFolderId = filter.folderId,
+            searchQuery = filter.query,
+            sortMode = filter.sort,
+            documents = filtered,
+            folders = folders,
+            preferences = prefs,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
+
+    private data class FilterState(
+        val tab: HomeTab,
+        val folderId: String?,
+        val query: String,
+        val sort: SortMode,
+    )
+
+    fun setTab(tab: HomeTab) {
+        tabFlow.value = tab
+        if (tab != HomeTab.FOLDERS) folderIdFlow.value = null
+    }
+
+    fun selectFolder(folderId: String?) {
+        folderIdFlow.value = folderId
+    }
+
+    fun setSearch(query: String) {
+        searchFlow.value = query
+    }
+
+    fun setSort(mode: SortMode) {
+        sortFlow.value = mode
+    }
+
+    fun createFromTemplate(kind: TemplateKind, onCreated: (String) -> Unit) {
+        viewModelScope.launch {
+            val prefs = uiState.value.preferences
+            val doc = repository.createFromTemplate(
+                kind = kind,
+                defaultFont = prefs.defaultFont,
+                defaultPageSize = prefs.defaultPageSize,
+                folderId = if (tabFlow.value == HomeTab.FOLDERS) folderIdFlow.value else null,
+            )
+            onCreated(doc.id)
+        }
+    }
+
+    fun importFromUri(uri: Uri, onOpened: (String) -> Unit) {
+        viewModelScope.launch {
+            val doc = repository.importFromUri(uri)
+            if (doc != null) onOpened(doc.id)
+        }
+    }
+
+    fun togglePinned(entity: DocumentEntity) {
+        viewModelScope.launch { repository.setPinned(entity.id, !entity.isPinned) }
+    }
+
+    fun renameDocument(id: String, newTitle: String) {
+        viewModelScope.launch { repository.renameDocument(id, newTitle) }
+    }
+
+    fun duplicateDocument(id: String) {
+        viewModelScope.launch { repository.duplicateDocument(id) }
+    }
+
+    fun deleteDocument(id: String) {
+        viewModelScope.launch { repository.deleteDocument(id) }
+    }
+
+    fun moveToFolder(docId: String, folderId: String?) {
+        viewModelScope.launch { repository.moveToFolder(docId, folderId) }
+    }
+
+    fun createFolder(name: String) {
+        viewModelScope.launch { repository.createFolder(name) }
+    }
+
+    fun deleteFolder(id: String) {
+        viewModelScope.launch {
+            if (folderIdFlow.value == id) folderIdFlow.value = null
+            repository.deleteFolder(id)
+        }
+    }
+
+    fun shareDocument(docId: String, format: ExportFormat, onIntentReady: (Intent) -> Unit) {
+        viewModelScope.launch {
+            val doc = repository.loadDocument(docId) ?: return@launch
+            onIntentReady(repository.buildShareIntent(doc, format))
+        }
+    }
+
+    fun exportDocument(docId: String, format: ExportFormat, targetUri: Uri) {
+        viewModelScope.launch {
+            val doc = repository.loadDocument(docId) ?: return@launch
+            repository.exportToUri(doc, format, targetUri)
+        }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { preferences.setThemeMode(mode) }
+    }
+
+    fun setDefaultFont(font: String) {
+        viewModelScope.launch { preferences.setDefaultFont(font) }
+    }
+
+    fun setDefaultPageSize(size: PageSizePreset) {
+        viewModelScope.launch { preferences.setDefaultPageSize(size) }
+    }
+
+    fun setDefaultViewMode(mode: EditorViewMode) {
+        viewModelScope.launch { preferences.setDefaultViewMode(mode) }
+    }
+
+    fun setAutoSave(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoSave(enabled) }
+    }
+
+    class Factory(private val app: WordDocApplication) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            HomeViewModel(app.repository, app.preferences) as T
+    }
+}
