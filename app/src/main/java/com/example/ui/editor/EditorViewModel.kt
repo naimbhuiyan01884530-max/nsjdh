@@ -1208,6 +1208,38 @@ class EditorViewModel(
     fun updatePageSetup(transform: (PageSetup) -> PageSetup) {
         updateDocument(forceUndo = true) { it.copy(pageSetup = transform(it.pageSetup)) }
     }
+
+    fun updatePageDesignOverride(pageIndex: Int, override: com.example.data.model.PageDesignOverride?) {
+        updateDocument(forceUndo = true) { doc ->
+            val next = doc.pageSetup.pageDesignOverrides.toMutableMap()
+            if (override == null) next.remove(pageIndex) else next[pageIndex] = override
+            doc.copy(pageSetup = doc.pageSetup.copy(pageDesignOverrides = next))
+        }
+        emitStatus("Page ${pageIndex + 1} design updated")
+    }
+
+    fun resetPageDesignOverride(pageIndex: Int) {
+        updatePageDesignOverride(pageIndex, null)
+        emitStatus("Page ${pageIndex + 1} matches Page 1")
+    }
+
+    fun applyPageDesignToAll(design: PageSetup) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(
+                pageSetup = doc.pageSetup.copy(
+                    pageColorArgb = design.pageColorArgb,
+                    stationery = design.stationery,
+                    pageBorderStyle = design.pageBorderStyle,
+                    pageBorderColorArgb = design.pageBorderColorArgb,
+                    pageBorderWidthPt = design.pageBorderWidthPt,
+                    watermarkText = design.watermarkText,
+                    showGridlines = design.showGridlines,
+                    pageDesignOverrides = emptyMap(),
+                )
+            )
+        }
+        emitStatus("Design applied to all pages")
+    }
     fun setRibbonExpanded(expanded: Boolean) { _uiState.update { it.copy(ribbonExpanded = expanded) } }
     fun setRibbonTab(tab: RibbonTab) { _uiState.update { it.copy(activeRibbonTab = tab, ribbonExpanded = true) } }
     fun setViewMode(mode: EditorViewMode) {

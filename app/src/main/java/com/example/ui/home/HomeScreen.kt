@@ -135,7 +135,12 @@ fun HomeScreen(
         if (uri != null) viewModel.restoreFullBackup(context, uri)
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+    val pdfExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.PDF.mimeType)) { uri ->
+        val pair = pendingExportDoc
+        if (uri != null && pair != null) viewModel.exportDocument(pair.first, pair.second, uri)
+        pendingExportDoc = null
+    }
+    val docxExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.DOCX.mimeType)) { uri ->
         val pair = pendingExportDoc
         if (uri != null && pair != null) viewModel.exportDocument(pair.first, pair.second, uri)
         pendingExportDoc = null
@@ -304,8 +309,8 @@ fun HomeScreen(
                             onRename = { renameTarget = doc },
                             onDuplicate = { viewModel.duplicateDocument(doc.id) },
                             onMove = { moveTarget = doc },
-                            onExportDocx = { pendingExportDoc = doc.id to ExportFormat.DOCX; exportLauncher.launch("${doc.title}.docx") },
-                            onExportPdf = { pendingExportDoc = doc.id to ExportFormat.PDF; exportLauncher.launch("${doc.title}.pdf") },
+                            onExportDocx = { pendingExportDoc = doc.id to ExportFormat.DOCX; docxExportLauncher.launch(ExportFormat.DOCX.buildFileName(doc.title)) },
+                            onExportPdf = { pendingExportDoc = doc.id to ExportFormat.PDF; pdfExportLauncher.launch(ExportFormat.PDF.buildFileName(doc.title)) },
                             onShareDocx = { viewModel.shareDocument(doc.id, ExportFormat.DOCX) { intent -> context.startActivity(Intent.createChooser(intent, null)) } },
                             onDelete = { viewModel.deleteDocument(doc.id) },
                         )

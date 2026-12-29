@@ -39,7 +39,18 @@ enum class ExportFormat(val extension: String, val mimeType: String, val label: 
     MARKDOWN("md", "text/markdown", "Markdown (.md)"),
     TXT("txt", "text/plain", "Text (.txt)"),
     PNG("png", "image/png", "Page Image (.png)"),
-    CSV("csv", "text/csv", "Tables (.csv)"),
+    CSV("csv", "text/csv", "Tables (.csv)");
+
+    fun buildFileName(rawTitle: String, suffix: String = ""): String {
+        val cleaned = rawTitle
+            .trim()
+            .replace(Regex("""[\\/:*?"<>|]+"""), "_")
+            .trim('.')
+            .removeSuffix(".$extension")
+            .trim()
+            .ifBlank { "Document" }
+        return "$cleaned$suffix.$extension"
+    }
 }
 
 class DocumentRepository(

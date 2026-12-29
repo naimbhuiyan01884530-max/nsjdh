@@ -21,6 +21,7 @@ import com.example.data.model.NormalizedPoint
 import com.example.data.model.NumberingStyle
 import com.example.data.model.OverlayKind
 import com.example.data.model.PageBorderStyle
+import com.example.data.model.PageDesignOverride
 import com.example.data.model.PageMarginsPreset
 import com.example.data.model.PageNumberFormat
 import com.example.data.model.PageOrientation
@@ -103,6 +104,21 @@ object DocumentSerializer {
             put("grid", setup.showGridlines)
             put("lineNums", setup.showLineNumbers)
             put("snap", setup.snapEnabled)
+            if (setup.pageDesignOverrides.isNotEmpty()) {
+                put("pageOverrides", JSONObject().apply {
+                    setup.pageDesignOverrides.forEach { (idx, ov) ->
+                        put(idx.toString(), JSONObject().apply {
+                            if (ov.pageColorArgb != null) put("c", ov.pageColorArgb)
+                            if (ov.stationery != null) put("st", ov.stationery.name)
+                            if (ov.pageBorderStyle != null) put("bs", ov.pageBorderStyle.name)
+                            if (ov.pageBorderColorArgb != null) put("bc", ov.pageBorderColorArgb)
+                            if (ov.pageBorderWidthPt != null) put("bw", ov.pageBorderWidthPt.toDouble())
+                            if (ov.watermarkText != null) put("wm", ov.watermarkText)
+                            if (ov.showGridlines != null) put("gr", ov.showGridlines)
+                        })
+                    }
+                })
+            }
         })
 
         root.put("blocks", JSONArray().apply { doc.blocks.forEach { put(blockToJson(it)) } })
@@ -299,6 +315,28 @@ object DocumentSerializer {
             showGridlines = so.optBoolean("grid", false),
             showLineNumbers = so.optBoolean("lineNums", false),
             snapEnabled = so.optBoolean("snap", true),
+            pageDesignOverrides = buildMap {
+                so.optJSONObject("pageOverrides")?.let { mapObj ->
+                    val keys = mapObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val idx = k.toIntOrNull() ?: continue
+                        val ovObj = mapObj.optJSONObject(k) ?: continue
+                        put(
+                            idx,
+                            PageDesignOverride(
+                                pageColorArgb = if (ovObj.has("c")) ovObj.optInt("c") else null,
+                                stationery = if (ovObj.has("st")) enumOrDefault(ovObj.optString("st"), StationeryStyle.BLANK) else null,
+                                pageBorderStyle = if (ovObj.has("bs")) enumOrDefault(ovObj.optString("bs"), PageBorderStyle.NONE) else null,
+                                pageBorderColorArgb = if (ovObj.has("bc")) ovObj.optInt("bc") else null,
+                                pageBorderWidthPt = if (ovObj.has("bw")) ovObj.optDouble("bw").toFloat() else null,
+                                watermarkText = if (ovObj.has("wm")) ovObj.optString("wm") else null,
+                                showGridlines = if (ovObj.has("gr")) ovObj.optBoolean("gr") else null,
+                            ),
+                        )
+                    }
+                }
+            },
         ) else PageSetup()
 
         val blocks = mutableListOf<DocBlock>()

@@ -422,6 +422,16 @@ sealed class DocBlock {
     ) : DocBlock()
 }
 
+data class PageDesignOverride(
+    val pageColorArgb: Int? = null,
+    val stationery: StationeryStyle? = null,
+    val pageBorderStyle: PageBorderStyle? = null,
+    val pageBorderColorArgb: Int? = null,
+    val pageBorderWidthPt: Float? = null,
+    val watermarkText: String? = null,
+    val showGridlines: Boolean? = null,
+)
+
 data class PageSetup(
     val pageSize: PageSizePreset = PageSizePreset.A4,
     val customWidthPt: Int = 595,
@@ -453,7 +463,21 @@ data class PageSetup(
     val showLineNumbers: Boolean = false,
     val twoColumnHint: Boolean = false,
     val snapEnabled: Boolean = true,
+    val pageDesignOverrides: Map<Int, PageDesignOverride> = emptyMap(),
 ) {
+    fun effectiveForPage(pageIndex: Int): PageSetup {
+        val ov = pageDesignOverrides[pageIndex] ?: return this
+        return copy(
+            pageColorArgb = ov.pageColorArgb ?: pageColorArgb,
+            stationery = ov.stationery ?: stationery,
+            pageBorderStyle = ov.pageBorderStyle ?: pageBorderStyle,
+            pageBorderColorArgb = ov.pageBorderColorArgb ?: pageBorderColorArgb,
+            pageBorderWidthPt = ov.pageBorderWidthPt ?: pageBorderWidthPt,
+            watermarkText = ov.watermarkText ?: watermarkText,
+            showGridlines = ov.showGridlines ?: showGridlines,
+        )
+    }
+
     fun effWidthPt(): Int {
         val base = if (useCustomSize) customWidthPt.coerceIn(280, 1200) else pageSize.widthPt
         val other = if (useCustomSize) customHeightPt.coerceIn(320, 1600) else pageSize.heightPt

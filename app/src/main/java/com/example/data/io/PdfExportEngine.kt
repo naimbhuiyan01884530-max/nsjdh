@@ -144,35 +144,51 @@ object PdfExportEngine {
         val mutedInk = if (isDark(pageBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
 
         fun decoratePage(c: Canvas, pNum: Int) {
-            c.drawColor(pageBg)
-            drawStationery(c, pageW.toFloat(), pageH.toFloat(), mLeft, mRight, mTop, mBottom, setup.stationery, isDark(pageBg))
-            drawPageBorder(c, pageW.toFloat(), pageH.toFloat(), setup.pageBorderStyle, setup.pageBorderColorArgb, setup.pageBorderWidthPt)
+            val pSetup = setup.effectiveForPage(pNum - 1)
+            val pBg = pSetup.pageColorArgb ?: Color.WHITE
+            val pDark = isDark(pBg)
+            val pMuted = if (pDark) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
 
-            if (setup.watermarkText.isNotBlank()) {
-                val alpha = (setup.watermarkOpacity.coerceIn(0.03f, 0.45f) * 255).toInt()
+            c.drawColor(pBg)
+            drawStationery(c, pageW.toFloat(), pageH.toFloat(), mLeft, mRight, mTop, mBottom, pSetup.stationery, pDark)
+            if (pSetup.showGridlines && pSetup.stationery != StationeryStyle.GRID) {
+                val gp = Paint().apply {
+                    color = if (pDark) Color.argb(30, 255, 255, 255) else Color.argb(26, 43, 87, 154)
+                    strokeWidth = 0.5f
+                }
+                val step = 22f
+                var gx = step
+                while (gx < pageW) { c.drawLine(gx, 0f, gx, pageH.toFloat(), gp); gx += step }
+                var gy = step
+                while (gy < pageH) { c.drawLine(0f, gy, pageW.toFloat(), gy, gp); gy += step }
+            }
+            drawPageBorder(c, pageW.toFloat(), pageH.toFloat(), pSetup.pageBorderStyle, pSetup.pageBorderColorArgb, pSetup.pageBorderWidthPt)
+
+            if (pSetup.watermarkText.isNotBlank()) {
+                val alpha = (pSetup.watermarkOpacity.coerceIn(0.03f, 0.45f) * 255).toInt()
                 val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (isDark(pageBg)) Color.argb(alpha, 255, 255, 255) else Color.argb(alpha, 43, 87, 154)
+                    color = if (pDark) Color.argb(alpha, 255, 255, 255) else Color.argb(alpha, 43, 87, 154)
                     textSize = (pageW * 0.1f).coerceIn(32f, 68f)
                     textAlign = Paint.Align.CENTER
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 }
                 c.save()
-                c.rotate(setup.watermarkAngleDeg, pageW / 2f, pageH / 2f)
-                c.drawText(setup.watermarkText.uppercase(), pageW / 2f, pageH / 2f, wmPaint)
+                c.rotate(pSetup.watermarkAngleDeg, pageW / 2f, pageH / 2f)
+                c.drawText(pSetup.watermarkText.uppercase(), pageW / 2f, pageH / 2f, wmPaint)
                 c.restore()
             }
 
-            val hideHf = setup.differentFirstPage && pNum == 1
-            if (!hideHf && setup.headerText.isNotBlank()) {
-                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 9.5f }
-                c.drawText(setup.headerText, mLeft, mTop - 6f, hp)
+            val hideHf = pSetup.differentFirstPage && pNum == 1
+            if (!hideHf && pSetup.headerText.isNotBlank()) {
+                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
+                c.drawText(pSetup.headerText, mLeft, mTop - 6f, hp)
             }
-            if (!hideHf && (setup.footerText.isNotBlank() || setup.showPageNumbers)) {
-                val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 9.5f }
+            if (!hideHf && (pSetup.footerText.isNotBlank() || pSetup.showPageNumbers)) {
+                val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
                 val fy = pageH - mBottom + 14f
-                if (setup.footerText.isNotBlank()) c.drawText(setup.footerText, mLeft, fy, fp)
-                if (setup.showPageNumbers) {
-                    val label = when (setup.pageNumberFormat) {
+                if (pSetup.footerText.isNotBlank()) c.drawText(pSetup.footerText, mLeft, fy, fp)
+                if (pSetup.showPageNumbers) {
+                    val label = when (pSetup.pageNumberFormat) {
                         PageNumberFormat.SIMPLE -> "$pNum"
                         PageNumberFormat.PAGE_OF_N -> "Page $pNum"
                         PageNumberFormat.ROMAN -> toRoman(pNum).lowercase()
