@@ -20,10 +20,12 @@ import android.text.style.SuperscriptSpan
 import android.text.style.UnderlineSpan
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
+import com.example.data.model.ImageFrameStyle
 import com.example.data.model.ListType
 import com.example.data.model.PageSetup
 import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
+import com.example.data.util.ImageHelper
 import com.example.ui.theme.isBengaliChar
 import com.example.ui.theme.resolveAndroidTypeface
 import com.example.ui.theme.resolveBengaliTypeface
@@ -106,9 +108,9 @@ private data class LayoutCacheKey(
  */
 object ParagraphLayoutHelper {
     private val cacheLock = Any()
-    private val metricsCache = object : LinkedHashMap<LayoutCacheKey, CachedParagraphMetrics>(160, 0.75f, true) {
+    private val metricsCache = object : LinkedHashMap<LayoutCacheKey, CachedParagraphMetrics>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LayoutCacheKey, CachedParagraphMetrics>?): Boolean {
-            return size > 240
+            return size > 4000
         }
     }
 
@@ -257,8 +259,20 @@ fun paginateBlocks(
     setup: PageSetup,
     footnoteCount: Int = 0,
     context: Context? = null,
+    forceFastEstimate: Boolean = false,
 ): List<PageSlice> {
     if (blocks.isEmpty()) return listOf(PageSlice(0, emptyList()))
+
+    val useFastEstimate = forceFastEstimate || context == null || blocks.size > 400 || run {
+        var totalChars = 0
+        for (b in blocks) {
+            if (b is DocBlock.Paragraph) {
+                totalChars += b.text.length
+                if (totalChars > 60_000) return@run true
+            }
+        }
+        false
+    }
 
     val pageW = setup.effWidthPt().toFloat().coerceAtLeast(180f)
     val pageH = setup.effHeightPt().toFloat().coerceAtLeast(220f)
@@ -314,7 +328,7 @@ fun paginateBlocks(
                     (if (block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT) 10f else 0f)
                 // Slightly conservative width matches Compose BasicTextField padding & sidebars
                 val drawW = (colW - indentPx - 8f).toInt().coerceAtLeast(48)
-                val metrics = if (context != null) {
+                val metrics = if (!useFastEstimate && context != null) {
                     ParagraphLayoutHelper.getCachedMetrics(context, block, drawW)
                 } else {
                     estimateParagraphMetricsFallback(block, drawW.toFloat())
@@ -341,7 +355,7 @@ fun paginateBlocks(
                     val nextBlock = blocks[idx + 1]
                     val nextMinH = when (nextBlock) {
                         is DocBlock.Paragraph -> nextBlock.defaultFontSizeSp * nextBlock.lineSpacingMultiplier + 8f
-                        else -> estimateBlockHeightPt(nextBlock, colW, fullW, pageCap).coerceAtMost(96f)
+                        else -> estimateBlockHeightPt(nextBlock, colW, fullW, pageCap, context).coerceAtMost(96f)
                     }
                     if (usedY + spaceBefore + metrics.totalHeight + spaceAfter + nextMinH > pageCap) {
                         flushPage()
@@ -407,7 +421,7 @@ fun paginateBlocks(
             }
 
             else -> {
-                val estH = estimateBlockHeightPt(block, colW, fullW, pageCap)
+                val estH = estimateBlockHeightPt(block, colW, fullW, pageCap, context)
                 if (cur.isNotEmpty() && usedY + estH > pageCap) {
                     flushPage()
                 }
@@ -513,16 +527,22 @@ private fun estimateParagraphMetricsFallback(block: DocBlock.Paragraph, availW: 
     )
 }
 
-private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pageCap: Float): Float = when (block) {
+private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pageCap: Float, context: Context? = null): Float = when (block) {
     is DocBlock.Paragraph -> 24f // handled above
     is DocBlock.Table -> {
         val rowCount = block.rows.size.coerceAtLeast(1)
         (rowCount * 28f + 22f).coerceAtMost(pageCap)
     }
     is DocBlock.Image -> {
-        val w = fullW * block.widthFraction.coerceIn(0.25f, 1f)
-        val estH = (w * 0.62f).coerceIn(72f, (pageCap * 0.72f).coerceAtLeast(120f))
-        estH + if (block.caption.isNotBlank()) 22f else 14f
+        val rawAspect = context?.let { ImageHelper.getImageAspectRatio(it, block.fileName) } ?: 1.4f
+        val rot = ((block.rotationDeg % 360) + 360) % 360
+        val aspect = (if (rot == 90 || rot == 270) 1f / rawAspect.coerceAtLeast(0.1f) else rawAspect).coerceIn(0.2f, 5f)
+        val maxImgW = fullW * block.widthFraction.coerceIn(0.25f, 1f)
+        val maxImgH = (pageCap * 0.62f).coerceAtLeast(120f)
+        val estH = (maxImgW / aspect).coerceAtMost(maxImgH)
+        val extraFrameBot = if (block.frameStyle == ImageFrameStyle.POLAROID) 20f else 0f
+        val hasCaption = block.autoFigureNumber || block.caption.isNotBlank()
+        estH + extraFrameBot + if (hasCaption) 26f else 18f
     }
     is DocBlock.Divider -> 24f
     is DocBlock.PageBreak -> 26f

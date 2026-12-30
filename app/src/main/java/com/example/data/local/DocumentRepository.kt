@@ -197,8 +197,15 @@ class DocumentRepository(
     suspend fun deleteCitation(id: String) = withContext(Dispatchers.IO) { citationDao.deleteById(id) }
 
     // PDF Import Modes
-    suspend fun importPdfAsAnnotatable(uri: Uri, displayName: String): WordDocument? = withContext(Dispatchers.IO) {
-        val (fileName, pageCount) = PdfStudioEngine.copyPdfToInternal(context, uri) ?: return@withContext null
+    suspend fun importPdfAsAnnotatable(
+        uri: Uri,
+        displayName: String,
+        onProgress: ((Float, String) -> Unit)? = null,
+    ): WordDocument? = withContext(Dispatchers.IO) {
+        onProgress?.invoke(0.05f, "Loading PDF…")
+        val (fileName, pageCount) = PdfStudioEngine.copyPdfToInternal(context, uri) { p ->
+            onProgress?.invoke(p, "Copying PDF (${(p * 100).toInt()}%)…")
+        } ?: return@withContext null
         val doc = WordDocument(
             title = displayName.removeSuffix(".pdf").ifBlank { "PDF Document" },
             sourcePdfFile = fileName,
@@ -208,10 +215,21 @@ class DocumentRepository(
         doc
     }
 
-    suspend fun importPdfExtractText(uri: Uri, displayName: String): WordDocument? = withContext(Dispatchers.IO) {
-        val (fileName, _) = PdfStudioEngine.copyPdfToInternal(context, uri) ?: return@withContext null
-        val extracted = PdfStudioEngine.extractEditableText(PdfStudioEngine.getPdfFile(context, fileName), displayName)
+    suspend fun importPdfExtractText(
+        uri: Uri,
+        displayName: String,
+        onProgress: ((Float, String) -> Unit)? = null,
+    ): WordDocument? = withContext(Dispatchers.IO) {
+        onProgress?.invoke(0.02f, "Copying PDF…")
+        val (fileName, _) = PdfStudioEngine.copyPdfToInternal(context, uri) { p ->
+            onProgress?.invoke(p * 0.35f, "Copying PDF (${(p * 100).toInt()}%)…")
+        } ?: return@withContext null
+        val extracted = PdfStudioEngine.extractEditableText(PdfStudioEngine.getPdfFile(context, fileName), displayName) { p ->
+            onProgress?.invoke(0.35f + p * 0.6f, "Extracting text (${(p * 100).toInt()}%)…")
+        }
+        onProgress?.invoke(0.97f, "Saving document…")
         saveDocument(extracted)
+        onProgress?.invoke(1f, "Done")
         extracted
     }
 
@@ -226,17 +244,22 @@ class DocumentRepository(
         doc
     }
 
-    suspend fun importFromUri(uri: Uri): WordDocument? = withContext(Dispatchers.IO) {
+    suspend fun importFromUri(
+        uri: Uri,
+        onProgress: ((Float, String) -> Unit)? = null,
+    ): WordDocument? = withContext(Dispatchers.IO) {
         val displayName = resolveDisplayName(uri) ?: "Imported"
         val lower = displayName.lowercase()
         val mime = context.contentResolver.getType(uri)?.lowercase().orEmpty()
         if (lower.endsWith(".pdf") || mime == "application/pdf") {
-            return@withContext importPdfAsAnnotatable(uri, displayName)
+            return@withContext importPdfAsAnnotatable(uri, displayName, onProgress)
         }
         val doc = context.contentResolver.openInputStream(uri)?.use { stream ->
             when {
                 lower.endsWith(".docx") || mime.contains("wordprocessingml") ->
-                    DocxEngine.importDocx(context, stream, displayName)
+                    DocxEngine.importDocx(context, stream, displayName) { p ->
+                        onProgress?.invoke(p, "Reading Word document (${(p * 100).toInt()}%)…")
+                    }
                 lower.endsWith(".rtf") || mime.contains("rtf") ->
                     RtfEngine.fromRtf(stream.bufferedReader(Charsets.UTF_8).readText(), displayName)
                 lower.endsWith(".csv") || mime.contains("csv") ->
@@ -251,7 +274,9 @@ class DocumentRepository(
                 else -> TextFormatsEngine.fromPlainOrMarkdown(stream.bufferedReader(Charsets.UTF_8).readText(), displayName, isMarkdown = false)
             }
         } ?: return@withContext null
+        onProgress?.invoke(0.97f, "Saving document…")
         saveDocument(doc)
+        onProgress?.invoke(1f, "Done")
         doc
     }
 

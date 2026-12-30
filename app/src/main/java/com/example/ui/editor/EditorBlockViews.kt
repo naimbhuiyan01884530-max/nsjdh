@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.DividerStyle
@@ -795,18 +797,8 @@ fun ImageBlockItem(
     isActive: Boolean,
     mutedInkColor: Color,
     onSelect: () -> Unit,
-    onWidthChange: (Float) -> Unit,
-    onCaptionChange: (String) -> Unit,
-    onAlignChange: (DocAlign) -> Unit,
-    onFilterChange: (ImageFilterMode) -> Unit,
-    onRotate90: () -> Unit,
-    onToggleBorder: () -> Unit,
-    onFloatAsOverlay: () -> Unit,
-    onDelete: () -> Unit,
-    onCrop: () -> Unit = {},
     figureNumber: Int = 1,
-    onFrameStyleChange: (ImageFrameStyle) -> Unit = {},
-    onToggleAutoFigure: () -> Unit = {},
+    maxHeightDp: Dp = 380.dp,
 ) {
     val context = LocalContext.current
     var rawBitmap by remember(block.fileName) { mutableStateOf<Bitmap?>(null) }
@@ -827,12 +819,13 @@ fun ImageBlockItem(
         DocAlign.RIGHT -> Alignment.End
         else -> Alignment.CenterHorizontally
     }
+    val primary = MaterialTheme.colorScheme.primary
+    val imgCorner = RoundedCornerShape(if (block.frameStyle == ImageFrameStyle.ROUNDED) 14.dp else 4.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .clickable(onClick = onSelect),
+            .padding(vertical = 8.dp),
         horizontalAlignment = align,
     ) {
         val bmp = displayBitmap ?: rawBitmap
@@ -842,112 +835,76 @@ fun ImageBlockItem(
             append(block.caption)
         }
         if (bmp != null) {
-            val frameMod = Modifier
-                .fillMaxWidth(block.widthFraction.coerceIn(0.25f, 1.0f))
-                .let { mod ->
-                    when (block.frameStyle) {
-                        ImageFrameStyle.POLAROID -> mod
-                            .background(Color.White, RoundedCornerShape(4.dp))
-                            .border(0.8.dp, Color(0xFFE2E8F0), RoundedCornerShape(4.dp))
-                            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 18.dp)
-                        ImageFrameStyle.DOUBLE_FRAME -> mod
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
-                            .padding(3.dp)
-                            .border(0.8.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
-                        ImageFrameStyle.NEWSPAPER -> mod
-                            .border(2.dp, Color(0xFF1F2937))
-                            .padding(3.dp)
-                        ImageFrameStyle.SHADOW -> mod
-                            .background(Color.Black.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
-                            .padding(end = 3.dp, bottom = 4.dp)
-                        else -> mod
+            val aspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.2f, 5f)
+            val contentAlign = when (block.align) {
+                DocAlign.LEFT -> Alignment.CenterStart
+                DocAlign.RIGHT -> Alignment.CenterEnd
+                else -> Alignment.Center
+            }
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = contentAlign,
+            ) {
+                val targetW = maxWidth * block.widthFraction.coerceIn(0.25f, 1.0f)
+                val finalH = (targetW / aspect).coerceAtMost(maxHeightDp)
+                val finalW = (finalH * aspect).coerceAtLeast(24.dp)
+
+                val frameMod = Modifier
+                    .clickable(onClick = onSelect)
+                    .let { mod ->
+                        when (block.frameStyle) {
+                            ImageFrameStyle.POLAROID -> mod
+                                .background(Color.White, RoundedCornerShape(4.dp))
+                                .border(0.8.dp, Color(0xFFE2E8F0), RoundedCornerShape(4.dp))
+                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 18.dp)
+                            ImageFrameStyle.DOUBLE_FRAME -> mod
+                                .border(1.5.dp, primary, RoundedCornerShape(2.dp))
+                                .padding(3.dp)
+                                .border(0.8.dp, primary, RoundedCornerShape(2.dp))
+                            ImageFrameStyle.NEWSPAPER -> mod
+                                .border(2.dp, Color(0xFF1F2937))
+                                .padding(3.dp)
+                            ImageFrameStyle.SHADOW -> mod
+                                .background(Color.Black.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                .padding(end = 3.dp, bottom = 4.dp)
+                            else -> mod
+                        }
                     }
+
+                Box(modifier = frameMod) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = block.caption.ifBlank { "Embedded image" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(finalW, finalH)
+                            .clip(imgCorner)
+                            .let {
+                                when {
+                                    isActive -> it.border(2.dp, primary, imgCorner)
+                                    block.hasBorder && block.frameStyle == ImageFrameStyle.NONE -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), imgCorner)
+                                    else -> it
+                                }
+                            },
+                    )
                 }
-            Box(modifier = frameMod) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = block.caption.ifBlank { "Embedded image" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(if (block.frameStyle == ImageFrameStyle.ROUNDED) 14.dp else 4.dp))
-                        .let {
-                            when {
-                                isActive -> it.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                                block.hasBorder && block.frameStyle == ImageFrameStyle.NONE -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                                else -> it
-                            }
-                        },
-                )
             }
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.75f)
                     .height(100.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .let { if (isActive) it.border(2.dp, primary, RoundedCornerShape(8.dp)) else it }
+                    .clickable(onClick = onSelect),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Image", style = MaterialTheme.typography.bodySmall, color = mutedInkColor)
             }
         }
 
-        if (isActive) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        IconButton(onClick = { onAlignChange(DocAlign.LEFT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, "Left", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = { onAlignChange(DocAlign.CENTER) }) { Icon(Icons.Outlined.FormatAlignCenter, "Center", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = { onAlignChange(DocAlign.RIGHT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignRight, "Right", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = onCrop) { Icon(Icons.Outlined.Crop, "Crop", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = onRotate90) { Icon(Icons.Outlined.RotateRight, "Rotate", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = onToggleBorder) { Icon(Icons.Outlined.BorderOuter, "Border", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = onFloatAsOverlay) { Icon(Icons.Outlined.OpenInFull, "Float overlay", modifier = Modifier.size(18.dp)) }
-                        IconButton(onClick = onDelete) { Icon(Icons.Outlined.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        ImageFilterMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = block.filterMode == mode,
-                                onClick = { onFilterChange(mode) },
-                                label = { Text(mode.label, fontSize = 11.sp) },
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        ImageFrameStyle.entries.forEach { fs ->
-                            FilterChip(
-                                selected = block.frameStyle == fs,
-                                onClick = { onFrameStyleChange(fs) },
-                                label = { Text(fs.label, fontSize = 11.sp) },
-                            )
-                        }
-                        FilterChip(
-                            selected = block.autoFigureNumber,
-                            onClick = onToggleAutoFigure,
-                            label = { Text("Fig #", fontSize = 11.sp) },
-                        )
-                    }
-                    Slider(value = block.widthFraction, onValueChange = onWidthChange, valueRange = 0.25f..1.0f)
-                    BasicTextField(
-                        value = block.caption,
-                        onValueChange = onCaptionChange,
-                        textStyle = TextStyle(fontSize = 12.sp, fontStyle = FontStyle.Italic, color = mutedInkColor, textAlign = TextAlign.Center),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        decorationBox = { inner ->
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                if (block.caption.isEmpty()) Text("Caption", fontSize = 12.sp, color = mutedInkColor.copy(alpha = 0.6f))
-                                inner()
-                            }
-                        },
-                    )
-                }
-            }
-        } else if (displayCaption.isNotBlank()) {
+        if (displayCaption.isNotBlank()) {
             Text(
                 text = displayCaption,
                 style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),

@@ -42,6 +42,9 @@ data class HomeUiState(
     val folders: List<FolderEntity> = emptyList(),
     val preferences: AppPreferences = AppPreferences(),
     val statusMessage: String? = null,
+    val isImporting: Boolean = false,
+    val importProgress: Float = 0f,
+    val importLabel: String = "",
 )
 
 class HomeViewModel(
@@ -54,6 +57,7 @@ class HomeViewModel(
     private val searchFlow = MutableStateFlow("")
     private val sortFlow = MutableStateFlow(SortMode.MODIFIED)
     private val statusFlow = MutableStateFlow<String?>(null)
+    private val importStateFlow = MutableStateFlow(Triple(false, 0f, ""))
 
     private val uiFilterFlow = combine(tabFlow, folderIdFlow, searchFlow, sortFlow, statusFlow) { tab, folderId, query, sort, status ->
         FilterState(tab, folderId, query, sort, status)
@@ -64,7 +68,8 @@ class HomeViewModel(
         repository.documentsFlow,
         repository.foldersFlow,
         preferences.preferencesFlow,
-    ) { filter, allDocs, folders, prefs ->
+        importStateFlow,
+    ) { filter, allDocs, folders, prefs, imp ->
         val filtered = allDocs
             .filter { doc ->
                 when (filter.tab) {
@@ -96,6 +101,9 @@ class HomeViewModel(
             folders = folders,
             preferences = prefs,
             statusMessage = filter.status,
+            isImporting = imp.first,
+            importProgress = imp.second,
+            importLabel = imp.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
 
@@ -144,30 +152,69 @@ class HomeViewModel(
 
     fun importFromUri(uri: Uri, onOpened: (String) -> Unit) {
         viewModelScope.launch {
-            val doc = repository.importFromUri(uri)
-            if (doc != null) onOpened(doc.id) else statusFlow.value = "Failed to open file"
+            importStateFlow.value = Triple(true, 0.05f, "Opening file…")
+            try {
+                val doc = repository.importFromUri(uri) { p, label ->
+                    importStateFlow.value = Triple(true, p, label)
+                }
+                if (doc != null) onOpened(doc.id) else statusFlow.value = "Failed to open file"
+            } catch (_: OutOfMemoryError) {
+                statusFlow.value = "File too large for device memory"
+            } catch (t: Throwable) {
+                statusFlow.value = "Could not open file: ${t.message?.take(48) ?: "unknown error"}"
+            } finally {
+                importStateFlow.value = Triple(false, 0f, "")
+            }
         }
     }
 
     fun importPdfAnnotate(uri: Uri, displayName: String, onOpened: (String) -> Unit) {
         viewModelScope.launch {
-            val doc = repository.importPdfAsAnnotatable(uri, displayName)
-            if (doc != null) onOpened(doc.id) else statusFlow.value = "PDF import failed"
+            importStateFlow.value = Triple(true, 0.05f, "Opening PDF…")
+            try {
+                val doc = repository.importPdfAsAnnotatable(uri, displayName) { p, label ->
+                    importStateFlow.value = Triple(true, p, label)
+                }
+                if (doc != null) onOpened(doc.id) else statusFlow.value = "PDF import failed"
+            } catch (_: OutOfMemoryError) {
+                statusFlow.value = "PDF too large for device memory"
+            } catch (t: Throwable) {
+                statusFlow.value = "PDF open failed: ${t.message?.take(48) ?: "unknown error"}"
+            } finally {
+                importStateFlow.value = Triple(false, 0f, "")
+            }
         }
     }
 
     fun importPdfExtract(uri: Uri, displayName: String, onOpened: (String) -> Unit) {
         viewModelScope.launch {
-            val doc = repository.importPdfExtractText(uri, displayName)
-            if (doc != null) onOpened(doc.id) else statusFlow.value = "PDF extract failed"
+            importStateFlow.value = Triple(true, 0.02f, "Extracting PDF…")
+            try {
+                val doc = repository.importPdfExtractText(uri, displayName) { p, label ->
+                    importStateFlow.value = Triple(true, p, label)
+                }
+                if (doc != null) onOpened(doc.id) else statusFlow.value = "PDF extract failed"
+            } catch (_: OutOfMemoryError) {
+                statusFlow.value = "PDF text too large — try View & Annotate mode"
+            } catch (t: Throwable) {
+                statusFlow.value = "PDF extract failed: ${t.message?.take(48) ?: "unknown error"}"
+            } finally {
+                importStateFlow.value = Triple(false, 0f, "")
+            }
         }
     }
 
     fun mergePdfs(uris: List<Uri>, onOpened: (String) -> Unit) {
         if (uris.size < 2) return
         viewModelScope.launch {
-            val doc = repository.mergePdfsAsDocument(uris)
-            if (doc != null) onOpened(doc.id) else statusFlow.value = "Merge failed"
+            try {
+                val doc = repository.mergePdfsAsDocument(uris)
+                if (doc != null) onOpened(doc.id) else statusFlow.value = "Merge failed"
+            } catch (_: OutOfMemoryError) {
+                statusFlow.value = "PDFs too large to merge in memory"
+            } catch (_: Throwable) {
+                statusFlow.value = "Merge failed"
+            }
         }
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Opacity
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Rotate90DegreesCw
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -68,9 +68,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
+import androidx.compose.material.icons.outlined.BorderOuter
+import androidx.compose.material.icons.outlined.FormatAlignCenter
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
+import androidx.compose.material3.FilterChip
+import com.example.data.model.DocAlign
+import com.example.data.model.DocBlock
+import com.example.data.model.ImageFilterMode
+import com.example.data.model.ImageFrameStyle
 import com.example.data.model.OverlayKind
 import com.example.data.model.PageOverlayItem
 import com.example.ui.i18n.LocalUiStrings
@@ -107,165 +119,196 @@ fun OverlayActionMiniBar(
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
-    var showOpacityColor by remember(item.id) { mutableStateOf(false) }
-    var showNudge by remember(item.id) { mutableStateOf(false) }
     var showTextEditor by remember(item.id) { mutableStateOf(false) }
 
     val hasEditableText = item.kind in setOf(
-        OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT, OverlayKind.STAMP
+        OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT, OverlayKind.STAMP, OverlayKind.WORDART, OverlayKind.STICKER
     )
+    val supportsColors = item.kind != OverlayKind.SIGNATURE && item.kind != OverlayKind.IMAGE && item.kind != OverlayKind.REDACTION
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 4.dp,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Primary compact scrollable actions row
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 268.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Header row: Item badge, quick rotation controls, done/close
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                ) {
-                    Text(
-                        text = "${item.kind.label} • ${item.rotationDeg.roundToInt()}°",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-
-                if (hasEditableText) {
-                    MiniBarButton(Icons.Outlined.Edit, s.edit) { showTextEditor = true }
-                }
-                if (item.kind == OverlayKind.IMAGE && item.fileName != null && onCrop != null) {
-                    MiniBarButton(Icons.Outlined.Crop, "Crop", onClick = onCrop)
-                }
-                MiniBarButton(Icons.Outlined.ContentCopy, s.duplicate, onClick = onDuplicate)
-                MiniBarButton(
-                    icon = if (item.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                    desc = if (item.locked) s.unlock else s.lock,
-                    active = item.locked,
-                    onClick = { onUpdate(item.copy(locked = !item.locked)) },
-                )
-                MiniBarButton(Icons.Outlined.FlipToFront, "Front", onClick = onBringForward)
-                MiniBarButton(Icons.Outlined.FlipToBack, "Back", onClick = onSendBack)
-                MiniBarButton(Icons.Outlined.Opacity, "Opacity/Color", active = showOpacityColor) {
-                    showOpacityColor = !showOpacityColor
-                    if (showOpacityColor) showNudge = false
-                }
-                MiniBarButton(Icons.Outlined.Tune, "Nudge", active = showNudge) {
-                    showNudge = !showNudge
-                    if (showNudge) showOpacityColor = false
-                }
-                MiniBarButton(Icons.Outlined.CenterFocusWeak, "Center", onClick = onCenter)
-                MiniBarButton(Icons.Outlined.Rotate90DegreesCw, "Reset 0°", onClick = { onUpdate(item.copy(rotationDeg = (item.rotationDeg + 90f) % 360f)) })
-                MiniBarButton(Icons.Outlined.Flip, "Flip H", active = item.flipH) { onUpdate(item.copy(flipH = !item.flipH)) }
-                MiniBarButton(Icons.Outlined.AspectRatio, "Aspect lock", active = item.aspectLocked) { onUpdate(item.copy(aspectLocked = !item.aspectLocked)) }
-                MiniBarButton(Icons.Outlined.DeleteOutline, s.delete, tint = MaterialTheme.colorScheme.error, onClick = onDelete)
-                MiniBarButton(Icons.Outlined.Close, s.close, onClick = onClose)
-            }
-
-            // Expandable Opacity + Stroke/Fill Color panel
-            AnimatedVisibility(
-                visible = showOpacityColor,
-                enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HorizontalDivider(thickness = 0.6.dp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.Opacity, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${(item.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(34.dp))
-                        Slider(
-                            value = item.opacity,
-                            onValueChange = { onUpdate(item.copy(opacity = it)) },
-                            valueRange = 0.1f..1f,
-                            modifier = Modifier.weight(1f),
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = "${item.kind.label} • ${item.rotationDeg.roundToInt()}°",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OverlaySwatches.forEach { argb ->
-                            val selected = item.strokeArgb == argb
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(argb))
-                                    .border(if (selected) 2.5.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
-                                    .clickable { onUpdate(item.copy(strokeArgb = argb, textColorArgb = argb)) },
+                    if (item.locked) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x22E07A5F),
+                        ) {
+                            Text(
+                                text = s.lock,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFC4523A),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
-                        if (item.kind != OverlayKind.SIGNATURE && item.kind != OverlayKind.IMAGE && item.kind != OverlayKind.REDACTION) {
-                            Spacer(Modifier.width(4.dp))
-                            Text("Fill:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                    .clickable { onUpdate(item.copy(fillArgb = 0x00000000)) },
-                                contentAlignment = Alignment.Center,
-                            ) { Text("×", fontSize = 12.sp) }
-                            OverlaySwatches.take(5).forEach { argb ->
-                                val tintFill = Color(argb).copy(alpha = 0.25f)
-                                val argbFill = android.graphics.Color.argb(64, android.graphics.Color.red(argb), android.graphics.Color.green(argb), android.graphics.Color.blue(argb))
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(tintFill)
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                        .clickable { onUpdate(item.copy(fillArgb = argbFill)) },
-                                )
-                            }
-                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onUpdate(item.copy(rotationDeg = 0f)) }) { Text("0°", fontSize = 12.sp) }
+                    IconButton(onClick = { onUpdate(item.copy(rotationDeg = (item.rotationDeg + 90f) % 360f)) }) {
+                        Icon(Icons.Outlined.Rotate90DegreesCw, "Rotate 90°", modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("overlay_panel_close")) {
+                        Icon(Icons.Outlined.Close, s.close, modifier = Modifier.size(20.dp))
                     }
                 }
             }
 
-            // Expandable Fine Nudge D-Pad + Rotation Reset
-            AnimatedVisibility(
-                visible = showNudge,
-                enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+            // Primary actions row (never clipped — evenly weighted & labeled)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onNudge(-0.008f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Nudge left") }
-                        IconButton(onClick = { onNudge(0f, -0.008f) }) { Icon(Icons.Outlined.KeyboardArrowUp, "Nudge up") }
-                        IconButton(onClick = { onNudge(0f, 0.008f) }) { Icon(Icons.Outlined.KeyboardArrowDown, "Nudge down") }
-                        IconButton(onClick = { onNudge(0.008f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Nudge right") }
+                if (item.kind == OverlayKind.IMAGE && item.fileName != null && onCrop != null) {
+                    LabeledOverlayChip(Icons.Outlined.Crop, "Crop", modifier = Modifier.weight(1f), onClick = onCrop)
+                }
+                if (hasEditableText) {
+                    LabeledOverlayChip(Icons.Outlined.Edit, s.edit, modifier = Modifier.weight(1f)) { showTextEditor = true }
+                }
+                LabeledOverlayChip(Icons.Outlined.ContentCopy, "Copy", modifier = Modifier.weight(1f), onClick = onDuplicate)
+                LabeledOverlayChip(Icons.Outlined.FlipToFront, "Front", modifier = Modifier.weight(1f), onClick = onBringForward)
+                LabeledOverlayChip(Icons.Outlined.FlipToBack, "Back", modifier = Modifier.weight(1f), onClick = onSendBack)
+                LabeledOverlayChip(Icons.Outlined.CenterFocusWeak, "Center", modifier = Modifier.weight(1f), onClick = onCenter)
+                LabeledOverlayChip(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = s.delete,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDelete,
+                )
+            }
+
+            // Secondary actions row: Lock, Flip H, Flip V, Aspect Lock + Fine Nudge D-Pad
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MiniBarButton(
+                        icon = if (item.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                        desc = if (item.locked) s.unlock else s.lock,
+                        active = item.locked,
+                        onClick = { onUpdate(item.copy(locked = !item.locked)) },
+                    )
+                    MiniBarButton(Icons.Outlined.Flip, "Flip H", active = item.flipH) { onUpdate(item.copy(flipH = !item.flipH)) }
+                    TextButton(onClick = { onUpdate(item.copy(flipV = !item.flipV)) }) {
+                        Text(
+                            "Flip V",
+                            fontSize = 11.5.sp,
+                            fontWeight = if (item.flipV) FontWeight.Bold else FontWeight.Medium,
+                            color = if (item.flipV) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onUpdate(item.copy(rotationDeg = 0f)) }) { Text("0°") }
-                        TextButton(onClick = { onUpdate(item.copy(flipV = !item.flipV)) }) { Text("Flip V") }
+                    MiniBarButton(Icons.Outlined.AspectRatio, "Aspect lock", active = item.aspectLocked) {
+                        onUpdate(item.copy(aspectLocked = !item.aspectLocked))
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onNudge(-0.01f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Nudge left", modifier = Modifier.size(19.dp)) }
+                    IconButton(onClick = { onNudge(0f, -0.01f) }) { Icon(Icons.Outlined.KeyboardArrowUp, "Nudge up", modifier = Modifier.size(19.dp)) }
+                    IconButton(onClick = { onNudge(0f, 0.01f) }) { Icon(Icons.Outlined.KeyboardArrowDown, "Nudge down", modifier = Modifier.size(19.dp)) }
+                    IconButton(onClick = { onNudge(0.01f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Nudge right", modifier = Modifier.size(19.dp)) }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            // Opacity Slider (always directly visible — no hidden expand toggle!)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Opacity, "Opacity", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${(item.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(36.dp))
+                Slider(
+                    value = item.opacity,
+                    onValueChange = { onUpdate(item.copy(opacity = it)) },
+                    valueRange = 0.1f..1f,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Stroke / Fill Color Swatches (shown directly when object supports colors)
+            if (supportsColors) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Palette, "Color", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OverlaySwatches.forEach { argb ->
+                        val selected = item.strokeArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(if (selected) 2.5.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable { onUpdate(item.copy(strokeArgb = argb, textColorArgb = argb)) },
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("Fill:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                            .clickable { onUpdate(item.copy(fillArgb = 0x00000000)) },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("×", fontSize = 12.sp) }
+                    OverlaySwatches.take(5).forEach { argb ->
+                        val tintFill = Color(argb).copy(alpha = 0.25f)
+                        val argbFill = android.graphics.Color.argb(64, android.graphics.Color.red(argb), android.graphics.Color.green(argb), android.graphics.Color.blue(argb))
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(tintFill)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable { onUpdate(item.copy(fillArgb = argbFill)) },
+                        )
                     }
                 }
             }
@@ -295,6 +338,34 @@ fun OverlayActionMiniBar(
                 TextButton(onClick = { showTextEditor = false }) { Text(s.cancel) }
             },
         )
+    }
+}
+
+@Composable
+private fun LabeledOverlayChip(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+    onClick: () -> Unit,
+) {
+    val c = tint ?: MaterialTheme.colorScheme.onSurface
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Icon(icon, contentDescription = label, tint = c, modifier = Modifier.size(18.dp))
+            Text(label, fontSize = 10.sp, color = c, maxLines = 1)
+        }
     }
 }
 
@@ -381,4 +452,191 @@ fun OverlayLayersDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(s.close) } },
     )
+}
+
+/**
+ * Docked, non-clipped bottom editing panel for a selected inline DocBlock.Image.
+ * Keeps all photo controls outside the fixed-height page canvas so pagination never jumps
+ * and chips/sliders never overlap or clip on any zoom level or page position.
+ */
+@Composable
+fun InlineImageActionPanel(
+    block: DocBlock.Image,
+    onWidthChange: (Float) -> Unit,
+    onCaptionChange: (String) -> Unit,
+    onAlignChange: (DocAlign) -> Unit,
+    onFilterChange: (ImageFilterMode) -> Unit,
+    onRotate90: () -> Unit,
+    onToggleBorder: () -> Unit,
+    onFrameStyleChange: (ImageFrameStyle) -> Unit,
+    onToggleAutoFigure: () -> Unit,
+    onFloatAsOverlay: () -> Unit,
+    onCrop: () -> Unit,
+    onDelete: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val s = LocalUiStrings.current
+    Surface(
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                0.8.dp,
+                MaterialTheme.colorScheme.outlineVariant,
+                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 290.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Header row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = "Photo • ${(block.widthFraction * 100).roundToInt()}% • ${block.rotationDeg}°",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onRotate90) {
+                        Icon(Icons.Outlined.Rotate90DegreesCw, "Rotate 90°", modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = onToggleBorder) {
+                        Icon(
+                            Icons.Outlined.BorderOuter,
+                            "Border",
+                            tint = if (block.hasBorder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("inline_image_panel_close")) {
+                        Icon(Icons.Outlined.Close, s.close, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+
+            // Primary actions row (labeled, evenly weighted, never clipped)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LabeledOverlayChip(
+                    icon = Icons.AutoMirrored.Outlined.FormatAlignLeft,
+                    label = "Left",
+                    tint = if (block.align == DocAlign.LEFT) MaterialTheme.colorScheme.primary else null,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onAlignChange(DocAlign.LEFT) },
+                )
+                LabeledOverlayChip(
+                    icon = Icons.Outlined.FormatAlignCenter,
+                    label = "Center",
+                    tint = if (block.align == DocAlign.CENTER) MaterialTheme.colorScheme.primary else null,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onAlignChange(DocAlign.CENTER) },
+                )
+                LabeledOverlayChip(
+                    icon = Icons.AutoMirrored.Outlined.FormatAlignRight,
+                    label = "Right",
+                    tint = if (block.align == DocAlign.RIGHT) MaterialTheme.colorScheme.primary else null,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onAlignChange(DocAlign.RIGHT) },
+                )
+                LabeledOverlayChip(Icons.Outlined.Crop, "Crop", modifier = Modifier.weight(1f), onClick = onCrop)
+                LabeledOverlayChip(Icons.Outlined.OpenInFull, "Float", modifier = Modifier.weight(1f), onClick = onFloatAsOverlay)
+                LabeledOverlayChip(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = s.delete,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDelete,
+                )
+            }
+
+            // Width slider cleanly on its own row
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.PhotoSizeSelectLarge, "Size", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "${(block.widthFraction * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(36.dp),
+                )
+                Slider(
+                    value = block.widthFraction,
+                    onValueChange = onWidthChange,
+                    valueRange = 0.25f..1.0f,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Filters row
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ImageFilterMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = block.filterMode == mode,
+                        onClick = { onFilterChange(mode) },
+                        label = { Text(mode.label, fontSize = 11.sp, maxLines = 1) },
+                    )
+                }
+            }
+
+            // Frames & Figure # row
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ImageFrameStyle.entries.forEach { fs ->
+                    FilterChip(
+                        selected = block.frameStyle == fs,
+                        onClick = { onFrameStyleChange(fs) },
+                        label = { Text(fs.label, fontSize = 11.sp, maxLines = 1) },
+                    )
+                }
+                FilterChip(
+                    selected = block.autoFigureNumber,
+                    onClick = onToggleAutoFigure,
+                    label = { Text("Fig #", fontSize = 11.sp, maxLines = 1) },
+                )
+            }
+
+            // Caption field
+            OutlinedTextField(
+                value = block.caption,
+                onValueChange = onCaptionChange,
+                placeholder = { Text("Add caption…", fontSize = 12.sp) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+            )
+        }
+    }
 }

@@ -204,17 +204,41 @@ object TextFormatsEngine {
                     }
                     else -> {
                         val cleaned = stripInlineMarkdown(trimmed)
-                        blocks.add(DocBlock.Paragraph(text = cleaned.first, spans = cleaned.second))
+                        appendChunkedParagraph(blocks, cleaned.first, cleaned.second)
                     }
                 }
             } else {
-                blocks.add(DocBlock.Paragraph(text = trimmed))
+                appendChunkedParagraph(blocks, trimmed, emptyList())
             }
         }
         return WordDocument(
             title = title.substringBeforeLast('.').ifBlank { "Imported" },
             blocks = blocks.ifEmpty { listOf(DocBlock.Paragraph()) },
         )
+    }
+
+    private fun appendChunkedParagraph(blocks: MutableList<DocBlock>, text: String, spans: List<TextSpanRange>) {
+        val maxChunk = 4_500
+        if (text.length <= maxChunk) {
+            blocks.add(DocBlock.Paragraph(text = text, spans = spans))
+            return
+        }
+        var pos = 0
+        while (pos < text.length) {
+            var end = (pos + maxChunk).coerceAtMost(text.length)
+            if (end < text.length) {
+                val sp = text.lastIndexOf(' ', end)
+                if (sp > pos + 500) end = sp
+            }
+            val sub = text.substring(pos, end)
+            val subSpans = if (spans.isEmpty()) emptyList() else spans.mapNotNull { sp ->
+                val ns = maxOf(sp.start, pos) - pos
+                val ne = minOf(sp.end, end) - pos
+                if (ne > ns) sp.copy(start = ns, end = ne) else null
+            }
+            blocks.add(DocBlock.Paragraph(text = sub, spans = subSpans))
+            pos = end
+        }
     }
 
     fun fromHtml(html: String, title: String): WordDocument {

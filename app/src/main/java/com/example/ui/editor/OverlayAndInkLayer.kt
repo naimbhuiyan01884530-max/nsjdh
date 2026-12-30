@@ -356,18 +356,25 @@ private fun OverlayItemBox(
     }
 
     val latestItem by rememberUpdatedState(item)
+    val latestParentW by rememberUpdatedState(parentW)
+    val latestParentH by rememberUpdatedState(parentH)
+    val latestSnapEnabled by rememberUpdatedState(snapEnabled)
+    val latestMarginLeft by rememberUpdatedState(marginLeftFrac)
+    val latestMarginRight by rememberUpdatedState(marginRightFrac)
     val latestOnUpdate by rememberUpdatedState(onUpdate)
     val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnGuidesChange by rememberUpdatedState(onGuidesChange)
 
     val density = LocalDensity.current
     val wDp = with(density) { (sizeW * parentW).toDp() }.coerceAtLeast(32.dp)
     val hDp = with(density) { (sizeH * parentH).toDp() }.coerceAtLeast(24.dp)
     val primaryColor = MaterialTheme.colorScheme.primary
+    val borderColor = if (item.locked) Color(0xFFE07A5F) else primaryColor
 
     fun commit() {
         isInteracting = false
         isRotating = false
-        onGuidesChange(SnapGuideState())
+        latestOnGuidesChange(SnapGuideState())
         latestOnUpdate(
             latestItem.copy(
                 xFrac = dragX,
@@ -380,12 +387,10 @@ private fun OverlayItemBox(
     }
 
     fun applyResizeDelta(corner: CornerHandle, screenDx: Float, screenDy: Float) {
-        // Transform screen-space delta into item's rotated local frame so handles never drift sideways!
-        val rad = Math.toRadians(-rotDeg.toDouble())
-        val lx = (screenDx * cos(rad) - screenDy * sin(rad)).toFloat()
-        val ly = (screenDx * sin(rad) + screenDy * cos(rad)).toFloat()
-        val dxf = lx / parentW
-        val dyf = ly / parentH
+        val pW = latestParentW.coerceAtLeast(1f)
+        val pH = latestParentH.coerceAtLeast(1f)
+        val dxf = screenDx / pW
+        val dyf = screenDy / pH
         val minW = 0.06f
         val minH = 0.04f
         val aspect = (latestItem.wFrac / latestItem.hFrac.coerceAtLeast(0.01f)).coerceIn(0.15f, 8f)
@@ -447,6 +452,7 @@ private fun OverlayItemBox(
     }
 
     // Outer container positioned & rotated smoothly via graphicsLayer (GPU accelerated!)
+    // Selection border, tap, drag, and handles live OUTSIDE alpha/flip so they never fade, mirror, or flicker.
     Box(
         modifier = Modifier
             .offset { IntOffset((dragX * parentW).roundToInt(), (dragY * parentH).roundToInt()) }
@@ -455,7 +461,7 @@ private fun OverlayItemBox(
                 rotationZ = rotDeg
             },
     ) {
-        // Inner visual body (supports Flip H/V & opacity independently from handles!)
+        // Inner visual body (supports Flip H/V & opacity independently from border and handles!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -463,61 +469,70 @@ private fun OverlayItemBox(
                     scaleX = if (item.flipH) -1f else 1f
                     scaleY = if (item.flipV) -1f else 1f
                 }
-                .alpha(item.opacity.coerceIn(0.08f, 1f))
-                .let { mod ->
-                    if (interactive) {
-                        mod.pointerInput(item.id) {
-                            detectTapGestures(onTap = { latestOnSelect() })
-                        }
-                    } else mod
-                }
-                .let { mod ->
-                    if (interactive && !item.locked) {
-                        mod.pointerInput(item.id, parentW, parentH, snapEnabled) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    isInteracting = true
-                                    latestOnSelect()
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    // Convert drag in local rotated frame back to parent space if needed
-                                    val rad = Math.toRadians(rotDeg.toDouble())
-                                    val sx = (amount.x * cos(rad) - amount.y * sin(rad)).toFloat() * (if (latestItem.flipH) -1f else 1f)
-                                    val sy = (amount.x * sin(rad) + amount.y * cos(rad)).toFloat() * (if (latestItem.flipV) -1f else 1f)
-                                    var nx = (dragX + sx / parentW).coerceIn(0f, (1f - sizeW).coerceAtLeast(0f))
-                                    var ny = (dragY + sy / parentH).coerceIn(0f, (1f - sizeH).coerceAtLeast(0f))
-
-                                    if (snapEnabled) {
-                                        val tol = 0.016f
-                                        val cx = nx + sizeW / 2f
-                                        val cy = ny + sizeH / 2f
-                                        val vCenter = abs(cx - 0.5f) < tol
-                                        val hCenter = abs(cy - 0.5f) < tol
-                                        var snapX: Float? = null
-                                        if (vCenter) nx = (0.5f - sizeW / 2f).coerceIn(0f, 1f)
-                                        else if (abs(nx - marginLeftFrac) < tol) { nx = marginLeftFrac; snapX = marginLeftFrac }
-                                        else if (abs(nx + sizeW - marginRightFrac) < tol) { nx = (marginRightFrac - sizeW).coerceIn(0f, 1f); snapX = marginRightFrac }
-
-                                        if (hCenter) ny = (0.5f - sizeH / 2f).coerceIn(0f, 1f)
-                                        onGuidesChange(SnapGuideState(vCenter, hCenter, snapX, null))
-                                    }
-                                    dragX = nx
-                                    dragY = ny
-                                },
-                                onDragEnd = { commit() },
-                                onDragCancel = { commit() },
-                            )
-                        }
-                    } else mod
-                }
-                .let { mod ->
-                    if (isSelected) mod.border(1.5.dp, if (item.locked) Color(0xFFE07A5F) else primaryColor, RoundedCornerShape(3.dp))
-                    else mod
-                },
+                .alpha(item.opacity.coerceIn(0.08f, 1f)),
         ) {
             OverlayVisualContent(item = item, bmp = bmp)
         }
+
+        // Unflipped, full-opacity stable selection frame + gesture catcher
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .let { mod ->
+                    if (isSelected) mod.border(1.8.dp, borderColor, RoundedCornerShape(3.dp))
+                    else mod
+                }
+                .let { mod ->
+                    if (!interactive) mod
+                    else if (item.locked) {
+                        mod.pointerInput(item.id, true) {
+                            detectTapGestures(onTap = { latestOnSelect() })
+                        }
+                    } else {
+                        mod
+                            .pointerInput(item.id, false) {
+                                detectTapGestures(onTap = { latestOnSelect() })
+                            }
+                            .pointerInput(item.id, "drag") {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        isInteracting = true
+                                        latestOnSelect()
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val pW = latestParentW.coerceAtLeast(1f)
+                                        val pH = latestParentH.coerceAtLeast(1f)
+                                        val rad = Math.toRadians(rotDeg.toDouble())
+                                        val sx = (amount.x * cos(rad) - amount.y * sin(rad)).toFloat()
+                                        val sy = (amount.x * sin(rad) + amount.y * cos(rad)).toFloat()
+                                        var nx = (dragX + sx / pW).coerceIn(0f, (1f - sizeW).coerceAtLeast(0f))
+                                        var ny = (dragY + sy / pH).coerceIn(0f, (1f - sizeH).coerceAtLeast(0f))
+
+                                        if (latestSnapEnabled) {
+                                            val tol = 0.016f
+                                            val cx = nx + sizeW / 2f
+                                            val cy = ny + sizeH / 2f
+                                            val vCenter = abs(cx - 0.5f) < tol
+                                            val hCenter = abs(cy - 0.5f) < tol
+                                            var snapX: Float? = null
+                                            if (vCenter) nx = (0.5f - sizeW / 2f).coerceIn(0f, 1f)
+                                            else if (abs(nx - latestMarginLeft) < tol) { nx = latestMarginLeft; snapX = latestMarginLeft }
+                                            else if (abs(nx + sizeW - latestMarginRight) < tol) { nx = (latestMarginRight - sizeW).coerceIn(0f, 1f); snapX = latestMarginRight }
+
+                                            if (hCenter) ny = (0.5f - sizeH / 2f).coerceIn(0f, 1f)
+                                            latestOnGuidesChange(SnapGuideState(vCenter, hCenter, snapX, null))
+                                        }
+                                        dragX = nx
+                                        dragY = ny
+                                    },
+                                    onDragEnd = { commit() },
+                                    onDragCancel = { commit() },
+                                )
+                            }
+                    }
+                },
+        )
 
         // Lock indicator pill when selected & locked
         if (isSelected && item.locked) {
@@ -525,40 +540,36 @@ private fun OverlayItemBox(
                 shape = CircleShape,
                 color = Color(0xFFE07A5F),
                 shadowElevation = 2.dp,
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp).size(20.dp),
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-10).dp).size(22.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Lock, "Locked", tint = Color.White, modifier = Modifier.size(12.dp))
+                    Icon(Icons.Outlined.Lock, "Locked", tint = Color.White, modifier = Modifier.size(13.dp))
                 }
             }
         }
 
         // Selection Controls: 4 Corner Resize Handles + Smooth Top Rotate Stem Handle
         if (isSelected && interactive && !item.locked) {
-            // Top Rotate Stem & Circular Handle
             var rotateStartAngle by remember(item.id) { mutableFloatStateOf(0f) }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = (-36).dp)
-                    .size(40.dp)
-                    .pointerInput(item.id, parentW, parentH) {
+                    .offset(y = (-40).dp)
+                    .size(48.dp)
+                    .pointerInput(item.id, "rotate") {
                         detectDragGestures(
-                            onDragStart = { start ->
+                            onDragStart = {
                                 isInteracting = true
                                 isRotating = true
                                 rotateStartAngle = rotDeg
                             },
                             onDrag = { change, amount ->
                                 change.consume()
-                                // Compute smooth angle delta using radial tangent around bottom center of handle
-                                val dx = amount.x
                                 val radiusPx = (hDp.value * density.density * 0.5f + 26f * density.density).coerceAtLeast(48f)
-                                val dDeg = (dx / radiusPx) * (180f / PI.toFloat())
+                                val dDeg = (amount.x / radiusPx) * (180f / PI.toFloat())
                                 var next = (rotateStartAngle + dDeg) % 360f
                                 if (next < 0f) next += 360f
                                 rotateStartAngle = next
-                                // Gentle magnetic snap detent at 45° multiples
                                 val snapped = listOf(0f, 45f, 90f, 135f, 180f, 225f, 270f, 315f, 360f)
                                     .firstOrNull { abs(next - it) < 4.5f }
                                 if (snapped != null && abs(rotDeg - (snapped % 360f)) > 1f) {
@@ -572,33 +583,30 @@ private fun OverlayItemBox(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                // Stem line
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .size(width = 1.5.dp, height = 16.dp)
+                        .size(width = 1.6.dp, height = 18.dp)
                         .background(primaryColor),
                 )
-                // Handle circle
                 Surface(
                     shape = CircleShape,
                     color = primaryColor,
                     shadowElevation = 3.dp,
-                    modifier = Modifier.align(Alignment.TopCenter).size(24.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).size(26.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.RotateRight, "Rotate", tint = Color.White, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Outlined.RotateRight, "Rotate", tint = Color.White, modifier = Modifier.size(15.dp))
                     }
                 }
             }
 
-            // Live Angle Readout Badge while rotating
             if (isRotating) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.inverseSurface,
                     shadowElevation = 3.dp,
-                    modifier = Modifier.align(Alignment.TopCenter).offset(y = (-64).dp),
+                    modifier = Modifier.align(Alignment.TopCenter).offset(y = (-68).dp),
                 ) {
                     Text(
                         text = "${rotDeg.roundToInt()}°",
@@ -610,7 +618,7 @@ private fun OverlayItemBox(
                 }
             }
 
-            // 4 Corner Smooth Resize Handles
+            // 4 Corner Smooth Resize Handles (44dp comfortable touch targets)
             val corners = listOf(
                 CornerHandle.TL to Alignment.TopStart,
                 CornerHandle.TR to Alignment.TopEnd,
@@ -618,14 +626,14 @@ private fun OverlayItemBox(
                 CornerHandle.BR to Alignment.BottomEnd,
             )
             corners.forEach { (corner, align) ->
-                val ox = if (corner == CornerHandle.TL || corner == CornerHandle.BL) (-16).dp else 16.dp
-                val oy = if (corner == CornerHandle.TL || corner == CornerHandle.TR) (-16).dp else 16.dp
+                val ox = if (corner == CornerHandle.TL || corner == CornerHandle.BL) (-20).dp else 20.dp
+                val oy = if (corner == CornerHandle.TL || corner == CornerHandle.TR) (-20).dp else 20.dp
                 Box(
                     modifier = Modifier
                         .align(align)
                         .offset(x = ox, y = oy)
-                        .size(34.dp)
-                        .pointerInput(item.id, corner, parentW, parentH) {
+                        .size(44.dp)
+                        .pointerInput(item.id, corner) {
                             detectDragGestures(
                                 onDragStart = { isInteracting = true },
                                 onDrag = { change, amount ->
@@ -640,10 +648,10 @@ private fun OverlayItemBox(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(13.dp)
+                            .size(14.dp)
                             .clip(CircleShape)
                             .background(Color.White)
-                            .border(2.2.dp, primaryColor, CircleShape),
+                            .border(2.4.dp, primaryColor, CircleShape),
                     )
                 }
             }

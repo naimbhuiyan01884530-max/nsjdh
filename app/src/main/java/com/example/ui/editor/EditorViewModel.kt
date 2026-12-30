@@ -97,6 +97,7 @@ data class EditorUiState(
     val ribbonExpanded: Boolean = false,
     val activeRibbonTab: RibbonTab = RibbonTab.HOME,
     val viewMode: EditorViewMode = EditorViewMode.PRINT,
+    val singlePageMode: Boolean = false,
     val zoomPercent: Float = 1f,
     // Dual-layer Ink & Floating Overlays
     val toolMode: EditorToolMode = EditorToolMode.TEXT,
@@ -175,6 +176,7 @@ class EditorViewModel(
     private val undoStack = ArrayDeque<WordDocument>(40)
     private val redoStack = ArrayDeque<WordDocument>(40)
     private var autoSaveJob: Job? = null
+    private var autoRecoverJob: Job? = null
     private var statsJob: Job? = null
     private var pomodoroJob: Job? = null
     private var lastUndoPushMs = 0L
@@ -209,11 +211,32 @@ class EditorViewModel(
         }
     }
 
+    private fun estimateDocChars(doc: WordDocument): Int {
+        var total = 0
+        for (b in doc.blocks) {
+            total += if (b is DocBlock.Paragraph) b.text.length else 80
+            if (total > 220_000) return total
+        }
+        return total
+    }
+
+    private fun maxUndoFor(doc: WordDocument): Int {
+        val chars = estimateDocChars(doc)
+        return when {
+            chars > 350_000 || doc.blocks.size > 2_500 -> 2
+            chars > 200_000 || doc.blocks.size > 1_200 -> 3
+            chars > 80_000 -> 8
+            chars > 30_000 -> 15
+            else -> 30
+        }
+    }
+
     private fun pushUndoSnapshot(doc: WordDocument, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastUndoPushMs < 550L) return
         lastUndoPushMs = now
-        if (undoStack.size >= 35) undoStack.removeFirst()
+        val cap = maxUndoFor(doc)
+        while (undoStack.size >= cap && undoStack.isNotEmpty()) undoStack.removeFirst()
         undoStack.addLast(doc)
         redoStack.clear()
     }
@@ -243,22 +266,26 @@ class EditorViewModel(
     }
 
     private fun scheduleBackgroundStatsAndSave(doc: WordDocument) {
+        val docChars = estimateDocChars(doc)
+        val isHuge = docChars > 60_000
         statsJob?.cancel()
         statsJob = viewModelScope.launch {
-            delay(280)
+            delay(if (isHuge) 900L else 280L)
             val stats = withContext(Dispatchers.Default) { ProofingEngine.computeStats(doc) }
             _uiState.update { it.copy(stats = stats) }
             if (_uiState.value.findBarVisible && _uiState.value.findQuery.isNotEmpty()) {
                 recomputeFindMatches()
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        autoRecoverJob?.cancel()
+        autoRecoverJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(if (isHuge) 2600L else 900L)
             AutoRecoverStore.writeDraft(getApplication(), doc.copy(updatedAt = System.currentTimeMillis()))
         }
         if (autoSaveEnabled) {
             autoSaveJob?.cancel()
             autoSaveJob = viewModelScope.launch {
-                delay(750)
+                delay(if (isHuge) 2200L else 750L)
                 saveNowInternal(doc)
             }
         }
@@ -339,7 +366,7 @@ class EditorViewModel(
             return
         }
         val protectOverlaySelection = _uiState.value.selectedOverlayId != null &&
-            (System.currentTimeMillis() - lastOverlaySelectedAtMs) < 550L
+            (System.currentTimeMillis() - lastOverlaySelectedAtMs) < 900L
         _uiState.update {
             it.copy(
                 activeBlockId = blockId,
@@ -907,6 +934,9 @@ class EditorViewModel(
     }
 
     fun updateOverlay(item: PageOverlayItem) {
+        if (_uiState.value.selectedOverlayId == item.id) {
+            lastOverlaySelectedAtMs = System.currentTimeMillis()
+        }
         updateDocument(recordUndo = true, forceUndo = false) { doc ->
             doc.copy(overlays = doc.overlays.map { if (it.id == item.id) item else it })
         }
@@ -956,6 +986,10 @@ class EditorViewModel(
     fun selectOverlay(id: String?) {
         if (id != null) lastOverlaySelectedAtMs = System.currentTimeMillis()
         _uiState.update { it.copy(selectedOverlayId = id) }
+    }
+
+    fun clearActiveBlock() {
+        _uiState.update { it.copy(activeBlockId = null, activeParagraph = null, focusBlockId = null, focusSliceTarget = null) }
     }
 
     fun bringOverlayForward(id: String) {
@@ -1922,7 +1956,16 @@ class EditorViewModel(
         _uiState.update { it.copy(viewMode = mode) }
         viewModelScope.launch { preferences.setDefaultViewMode(mode) }
     }
-    fun setZoom(zoom: Float) { _uiState.update { it.copy(zoomPercent = zoom.coerceIn(0.5f, 2.0f)) } }
+    fun setSinglePageMode(enabled: Boolean) {
+        _uiState.update { it.copy(singlePageMode = enabled, viewMode = if (enabled) EditorViewMode.PRINT else it.viewMode) }
+    }
+    fun toggleSinglePageMode() {
+        _uiState.update {
+            val next = !it.singlePageMode
+            it.copy(singlePageMode = next, viewMode = if (next) EditorViewMode.PRINT else it.viewMode)
+        }
+    }
+    fun setZoom(zoom: Float) { _uiState.update { it.copy(zoomPercent = zoom.coerceIn(0.4f, 2.5f)) } }
     fun setThemeMode(mode: AppThemeMode) { viewModelScope.launch { preferences.setThemeMode(mode) } }
     fun setLanguage(lang: AppLanguage) { viewModelScope.launch { preferences.setLanguage(lang) } }
     fun toggleFocusMode() { _uiState.update { it.copy(focusMode = !it.focusMode) } }

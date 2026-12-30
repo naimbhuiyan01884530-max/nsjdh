@@ -113,14 +113,19 @@ object ImageHelper {
         }.getOrNull()
     }
 
+    private val aspectRatioCache = java.util.concurrent.ConcurrentHashMap<String, Float>()
+
     fun getImageAspectRatio(context: Context, fileName: String): Float? {
+        aspectRatioCache[fileName]?.let { return it }
         val file = getMediaFile(context, fileName)
         if (!file.exists()) return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                bounds.outWidth.toFloat() / bounds.outHeight.toFloat()
+                (bounds.outWidth.toFloat() / bounds.outHeight.toFloat()).also {
+                    aspectRatioCache[fileName] = it
+                }
             } else null
         }.getOrNull()
     }

@@ -846,6 +846,18 @@ private fun ViewRibbonContent(
             FilterChip(selected = state.viewMode == mode, onClick = { viewModel.setViewMode(mode) }, leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) }, label = { Text(mode.label, fontSize = 11.5.sp) })
         }
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(
+            selected = !state.singlePageMode,
+            onClick = { viewModel.setSinglePageMode(false) },
+            label = { Text("Continuous Scroll", fontSize = 11.5.sp) },
+        )
+        FilterChip(
+            selected = state.singlePageMode,
+            onClick = { viewModel.setSinglePageMode(true) },
+            label = { Text("Single Page", fontSize = 11.5.sp) },
+        )
+    }
 
     RibbonSectionLabel("${s.zoom} (${(state.zoomPercent * 100).toInt()}%)")
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

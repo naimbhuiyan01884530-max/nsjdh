@@ -113,7 +113,12 @@ object DocxEngine {
             }
         }
 
-    suspend fun importDocx(context: Context, input: InputStream, fallbackTitle: String): WordDocument =
+    suspend fun importDocx(
+        context: Context,
+        input: InputStream,
+        fallbackTitle: String,
+        onProgress: ((Float) -> Unit)? = null,
+    ): WordDocument =
         withContext(Dispatchers.IO) {
             val tmpDocXml = File(context.cacheDir, "docx_doc_${UUID.randomUUID().toString().take(8)}.xml")
             val relsMap = mutableMapOf<String, String>()
@@ -126,9 +131,11 @@ object DocxEngine {
             val buf = ByteArray(BUF_SIZE)
 
             try {
+                onProgress?.invoke(0.08f)
                 ZipInputStream(input.buffered(BUF_SIZE)).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
+                        kotlinx.coroutines.yield()
                         if (!entry.isDirectory) {
                             val name = entry.name.replace('\\', '/')
                             when {
@@ -162,12 +169,14 @@ object DocxEngine {
                         entry = zip.nextEntry
                     }
                 }
+                onProgress?.invoke(0.35f)
 
                 val (parsedBlocks, sect) = if (hasDocXml && tmpDocXml.exists()) {
-                    parseDocumentXmlStream(tmpDocXml, relsMap, savedMediaFiles)
+                    parseDocumentXmlStream(tmpDocXml, relsMap, savedMediaFiles, onProgress)
                 } else {
                     listOf<DocBlock>(DocBlock.Paragraph()) to ParsedSectionSetup()
                 }
+                onProgress?.invoke(1f)
 
                 val setup = buildPageSetupFromSection(sect, headerText, footerText)
                 val cleanFallback = fallbackTitle.removeSuffix(".docx").ifBlank { "Imported" }
@@ -621,13 +630,15 @@ object DocxEngine {
         sb.toString().trim()
     }.getOrDefault("")
 
-    private fun parseDocumentXmlStream(
+    private suspend fun parseDocumentXmlStream(
         xmlFile: File,
         relsMap: Map<String, String>,
         savedMediaFiles: Map<String, String>,
+        onProgress: ((Float) -> Unit)? = null,
     ): Pair<List<DocBlock>, ParsedSectionSetup> {
         val blocks = mutableListOf<DocBlock>()
         var section = ParsedSectionSetup()
+        var blockCounter = 0
         FileInputStream(xmlFile).buffered(BUF_SIZE).use { fis ->
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
@@ -819,7 +830,14 @@ object DocxEngine {
                                     colorArgb = runColor, highlightArgb = runHighlight,
                                     fontFamily = runFont, fontSizeSp = runSizeSp,
                                 )
-                                if (!st.isEmpty()) pSpans.add(TextSpanRange(start, pText.length, st))
+                                if (!st.isEmpty()) {
+                                    val prev = pSpans.lastOrNull()
+                                    if (prev != null && prev.end == start && prev.style == st) {
+                                        pSpans[pSpans.lastIndex] = prev.copy(end = pText.length)
+                                    } else {
+                                        pSpans.add(TextSpanRange(start, pText.length, st))
+                                    }
+                                }
                             }
                         }
                     }
@@ -851,20 +869,65 @@ object DocxEngine {
                             }
                             "p" -> if (inParagraph) {
                                 inParagraph = false
-                                blocks.add(
-                                    DocBlock.Paragraph(
-                                        id = UUID.randomUUID().toString(),
-                                        text = pText.toString(),
-                                        spans = pSpans.toList(),
-                                        kind = pKind,
-                                        align = pAlign,
-                                        listType = pList,
-                                        indentLevel = pIndent,
-                                        lineSpacingMultiplier = pLineSpacing,
-                                        shadingColorArgb = pShade,
-                                        defaultFontSizeSp = pKind.defaultSizeSp,
+                                val fullText = pText.toString()
+                                val maxChunk = 4_500
+                                if (fullText.length <= maxChunk) {
+                                    blocks.add(
+                                        DocBlock.Paragraph(
+                                            id = UUID.randomUUID().toString(),
+                                            text = fullText,
+                                            spans = pSpans.toList(),
+                                            kind = pKind,
+                                            align = pAlign,
+                                            listType = pList,
+                                            indentLevel = pIndent,
+                                            lineSpacingMultiplier = pLineSpacing,
+                                            shadingColorArgb = pShade,
+                                            defaultFontSizeSp = pKind.defaultSizeSp,
+                                        )
                                     )
-                                )
+                                    blockCounter++
+                                } else {
+                                    // Safely split giant single paragraphs so Compose BasicTextField & StaticLayout never crash
+                                    val allSpans = pSpans.toList()
+                                    var pos = 0
+                                    var first = true
+                                    while (pos < fullText.length) {
+                                        var end = (pos + maxChunk).coerceAtMost(fullText.length)
+                                        if (end < fullText.length) {
+                                            val nl = fullText.lastIndexOf('\n', end)
+                                            val sp = if (nl > pos + 500) nl + 1 else fullText.lastIndexOf(' ', end)
+                                            if (sp > pos + 500) end = sp
+                                        }
+                                        val chunkText = fullText.substring(pos, end)
+                                        val chunkSpans = if (allSpans.isEmpty()) emptyList() else allSpans.mapNotNull { sp ->
+                                            val ns = maxOf(sp.start, pos) - pos
+                                            val ne = minOf(sp.end, end) - pos
+                                            if (ne > ns) sp.copy(start = ns, end = ne) else null
+                                        }
+                                        blocks.add(
+                                            DocBlock.Paragraph(
+                                                id = UUID.randomUUID().toString(),
+                                                text = chunkText,
+                                                spans = chunkSpans,
+                                                kind = if (first) pKind else ParagraphKind.NORMAL,
+                                                align = pAlign,
+                                                listType = if (first) pList else ListType.NONE,
+                                                indentLevel = pIndent,
+                                                lineSpacingMultiplier = pLineSpacing,
+                                                shadingColorArgb = pShade,
+                                                defaultFontSizeSp = pKind.defaultSizeSp,
+                                            )
+                                        )
+                                        first = false
+                                        pos = end
+                                        blockCounter++
+                                    }
+                                }
+                                if (blockCounter % 400 == 0) {
+                                    kotlinx.coroutines.yield()
+                                    onProgress?.invoke((0.35f + (blockCounter.toFloat() / (blockCounter + 2000f)) * 0.6f).coerceIn(0.35f, 0.96f))
+                                }
                             }
                         }
                     }

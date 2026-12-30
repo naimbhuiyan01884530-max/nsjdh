@@ -106,13 +106,14 @@ fun PageThumbnailStrip(
                             (0.299 * android.graphics.Color.red(it) + 0.587 * android.graphics.Color.green(it) + 0.114 * android.graphics.Color.blue(it)) < 128
                         } ?: false
                         val lineInk = if (isDarkPaper) Color(0x66FFFFFF) else Color(0x441F242D)
-                        val fillLines = remember(slice, blocks) {
+                        val fillLines = remember(slice, pageSlices.size) {
                             when {
                                 slice.isCoverPage -> 3
                                 slice.isBlank -> 0
+                                pageSlices.size > 60 -> 3
                                 else -> slice.fragments.sumOf { f ->
                                     when (f) {
-                                        is PageFragment.WholeBlock -> if (blocks.getOrNull(f.blockIndex) is DocBlock.PageBreak) 0 else 2
+                                        is PageFragment.WholeBlock -> 2
                                         is PageFragment.ParagraphSlice -> ((f.endChar - f.startChar) / 80).coerceIn(1, 5)
                                     }
                                 }.coerceIn(0, 6)
@@ -274,10 +275,11 @@ fun PageManagerDialog(
                         val paper = pSetup.pageColorArgb?.let { Color(it) } ?: Color.White
                         val hasCustom = setup.pageDesignOverrides.containsKey(pIdx)
                         val isActive = pIdx == activePageIndex
-                        val summary = remember(slice, blocks) {
+                        val summary = remember(slice, pageSlices.size) {
                             when {
                                 slice.isCoverPage -> "Cover Page"
                                 slice.isBlank -> "Blank"
+                                pageSlices.size > 50 -> "${slice.fragments.size} items"
                                 else -> {
                                     val words = slice.fragments.sumOf { f ->
                                         when (f) {

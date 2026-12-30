@@ -480,8 +480,11 @@ object PdfExportEngine {
                     if (raw != null) {
                         figureCounter++
                         val bmp = ScanFilterHelper.applyFilterAndRotation(raw, block.filterMode, block.rotationDeg)
-                        val dw = fullContentW * block.widthFraction.coerceIn(0.25f, 1.0f)
-                        val dh = (dw * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))).coerceAtMost(pageH * 0.52f)
+                        val aspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.2f, 5f)
+                        val maxW = fullContentW * block.widthFraction.coerceIn(0.25f, 1.0f)
+                        val maxH = pageH * 0.52f
+                        val dh = (maxW / aspect).coerceAtMost(maxH)
+                        val dw = dh * aspect
                         val extraFrameBot = if (block.frameStyle == ImageFrameStyle.POLAROID) 20f else 0f
                         if (y + dh + extraFrameBot > bottomLimit && y > topLimit + 4f) newPage()
                         val lx = when (block.align) {

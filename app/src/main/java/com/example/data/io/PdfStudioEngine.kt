@@ -548,21 +548,33 @@ object PdfStudioEngine {
     }
 
     /**
-     * Memory-safe chunked PDF text extractor. Never reads a 50-300 MB PDF wholly into RAM!
+     * Memory-safe full-accuracy chunked PDF text extractor.
+     * Streams the entire PDF (including 1,000–2,000+ page files) without truncation caps,
+     * yielding cooperatively between chunks and reporting live progress.
      */
-    suspend fun extractEditableText(file: File, fallbackTitle: String): WordDocument = withContext(Dispatchers.IO) {
+    suspend fun extractEditableText(
+        file: File,
+        fallbackTitle: String,
+        onProgress: ((Float) -> Unit)? = null,
+    ): WordDocument = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext WordDocument(title = fallbackTitle)
         val extractedLines = mutableListOf<String>()
-        val maxScanBytes = 24L * 1024L * 1024L // scan up to first 24 MB safely without OOM
-        val chunkSize = 1024 * 1024 // 1 MB window
+        val totalFileBytes = file.length().coerceAtLeast(1L)
+        val chunkSize = 2 * 1024 * 1024 // 2 MB streaming window
         val buf = ByteArray(chunkSize)
         var scanned = 0L
-        var streamCount = 0
+
+        val tjRegex = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj""")
+        val arrRegex = Regex("""\[(.*?)]\s*TJ""", RegexOption.DOT_MATCHES_ALL)
+        val parenRegex = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)""")
+        val btRegex = Regex("""BT(.*?)ET""", RegexOption.DOT_MATCHES_ALL)
+        val multiSpace = Regex("\\s+")
 
         runCatching {
-            FileInputStream(file).use { fis ->
+            FileInputStream(file).buffered(128 * 1024).use { fis ->
                 var tail = ByteArray(0)
-                while (scanned < maxScanBytes && streamCount < 180 && extractedLines.size < 1800) {
+                while (true) {
+                    kotlinx.coroutines.yield()
                     val read = fis.read(buf)
                     if (read <= 0) break
                     scanned += read
@@ -571,7 +583,7 @@ object PdfStudioEngine {
 
                     var searchPos = 0
                     var lastCompleteEnd = 0
-                    while (streamCount < 180 && extractedLines.size < 1800) {
+                    while (true) {
                         val sStart = combinedStr.indexOf("stream", searchPos)
                         if (sStart == -1) break
                         var dataStart = sStart + 6
@@ -581,45 +593,64 @@ object PdfStudioEngine {
                         if (sEnd == -1) break
                         searchPos = sEnd + 9
                         lastCompleteEnd = searchPos
-                        streamCount++
 
                         val sliceLen = sEnd - dataStart
-                        if (sliceLen <= 0 || sliceLen > 1_500_000) continue
-                        val slice = combined.copyOfRange(dataStart, sEnd)
-                        val headerWindow = combinedStr.substring((sStart - 240).coerceAtLeast(0), sStart)
-                        val decoded = if (headerWindow.contains("FlateDecode")) {
-                            inflateQuietly(slice) ?: continue
-                        } else slice
+                        if (sliceLen <= 0 || sliceLen > 8_000_000) continue
+                        val headerWindow = combinedStr.substring((sStart - 260).coerceAtLeast(0), sStart)
+                        val isFlate = headerWindow.contains("FlateDecode")
+                        val decoded = if (isFlate) {
+                            inflateQuietly(combined, dataStart, sliceLen) ?: continue
+                        } else {
+                            combined.copyOfRange(dataStart, sEnd)
+                        }
 
                         val content = String(decoded, Charsets.ISO_8859_1)
                         if (!content.contains("BT") || !content.contains("ET")) continue
-                        parseTextOperators(content, extractedLines)
+                        parseTextOperators(content, extractedLines, btRegex, tjRegex, arrRegex, parenRegex, multiSpace)
                     }
-                    // Retain up to 64 KB tail to catch streams spanning chunk boundaries
-                    val keepFrom = maxOf(lastCompleteEnd, combined.size - 65536).coerceAtLeast(0)
+                    // Retain tail covering any incomplete stream spanning chunk boundaries (capped safely at 1 MB)
+                    val keepFrom = maxOf(lastCompleteEnd, combined.size - (1024 * 1024)).coerceAtLeast(0)
                     tail = combined.copyOfRange(keepFrom, combined.size)
+                    onProgress?.invoke((scanned.toFloat() / totalFileBytes).coerceIn(0f, 0.99f))
                 }
             }
         }
 
-        val blocks = extractedLines
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { DocBlock.Paragraph(text = it) }
+        val blocks = ArrayList<DocBlock>(extractedLines.size.coerceAtMost(64_000))
+        val maxChunk = 4_500
+        for (raw in extractedLines) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.length <= maxChunk) {
+                blocks.add(DocBlock.Paragraph(text = trimmed))
+            } else {
+                var pos = 0
+                while (pos < trimmed.length) {
+                    var end = (pos + maxChunk).coerceAtMost(trimmed.length)
+                    if (end < trimmed.length) {
+                        val sp = trimmed.lastIndexOf(' ', end)
+                        if (sp > pos + 500) end = sp
+                    }
+                    blocks.add(DocBlock.Paragraph(text = trimmed.substring(pos, end)))
+                    pos = end
+                }
+            }
+        }
 
+        onProgress?.invoke(1f)
         WordDocument(
             title = fallbackTitle.removeSuffix(".pdf").ifBlank { "PDF Document" },
             blocks = blocks.ifEmpty { listOf(DocBlock.Paragraph(text = "")) },
         )
     }
 
-    private fun inflateQuietly(bytes: ByteArray): ByteArray? = runCatching {
+    private fun inflateQuietly(bytes: ByteArray, offset: Int, length: Int): ByteArray? = runCatching {
         val inflater = Inflater()
-        inflater.setInput(bytes)
+        inflater.setInput(bytes, offset, length)
         val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
+        val buf = ByteArray(16384)
         var total = 0
-        while (!inflater.finished() && total < 1_500_000) {
+        while (!inflater.finished() && total < 8_000_000) {
             val n = inflater.inflate(buf)
             if (n <= 0) break
             out.write(buf, 0, n)
@@ -629,13 +660,16 @@ object PdfStudioEngine {
         out.toByteArray()
     }.getOrNull()
 
-    private fun parseTextOperators(content: String, out: MutableList<String>) {
-        val tjRegex = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj""")
-        val arrRegex = Regex("""\[(.*?)]\s*TJ""", RegexOption.DOT_MATCHES_ALL)
-        val parenRegex = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)""")
-
-        val btBlocks = Regex("""BT(.*?)ET""", RegexOption.DOT_MATCHES_ALL).findAll(content)
-        for (bt in btBlocks) {
+    private fun parseTextOperators(
+        content: String,
+        out: MutableList<String>,
+        btRegex: Regex,
+        tjRegex: Regex,
+        arrRegex: Regex,
+        parenRegex: Regex,
+        multiSpace: Regex,
+    ) {
+        for (bt in btRegex.findAll(content)) {
             val body = bt.groupValues[1]
             val sb = StringBuilder()
             tjRegex.findAll(body).forEach { m ->
@@ -648,7 +682,7 @@ object PdfStudioEngine {
                 }
                 sb.append(' ')
             }
-            val line = sb.toString().replace(Regex("\\s+"), " ").trim()
+            val line = sb.toString().replace(multiSpace, " ").trim()
             if (line.length >= 2) out.add(line)
         }
     }

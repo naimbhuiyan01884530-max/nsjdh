@@ -51,19 +51,42 @@ object DocumentSerializer {
     fun writeAtomic(file: File, doc: WordDocument) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        val json = toJson(doc).toString()
-        tmp.writeText(json, Charsets.UTF_8)
+        tmp.bufferedWriter(Charsets.UTF_8, 64 * 1024).use { writer ->
+            writeJsonStream(writer, doc)
+        }
         if (!tmp.renameTo(file)) {
-            file.writeText(json, Charsets.UTF_8)
+            tmp.copyTo(file, overwrite = true)
             tmp.delete()
         }
     }
 
+    private fun writeJsonStream(writer: java.io.Writer, doc: WordDocument) {
+        // Stream blocks one at a time so huge 500–2,000 page documents never hold a full JSON tree + giant String in RAM
+        val root = toJson(doc.copy(blocks = emptyList()))
+        val header = root.toString()
+        val marker = "\"blocks\":[]"
+        val idx = header.indexOf(marker)
+        if (idx == -1) {
+            writer.write(toJson(doc).toString())
+            return
+        }
+        writer.write(header, 0, idx + "\"blocks\":[".length)
+        val blocks = doc.blocks
+        for (i in blocks.indices) {
+            if (i > 0) writer.write(','.code)
+            writer.write(blockToJson(blocks[i]).toString())
+        }
+        writer.write(header, idx + "\"blocks\":[".length, header.length - (idx + "\"blocks\":[".length))
+    }
+
     fun readFile(file: File): WordDocument? {
         if (!file.exists()) return null
-        return runCatching {
-            fromJson(JSONObject(file.readText(Charsets.UTF_8)))
-        }.getOrNull()
+        return try {
+            val text = file.bufferedReader(Charsets.UTF_8, 64 * 1024).use { it.readText() }
+            fromJson(JSONObject(text))
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun toJson(doc: WordDocument): JSONObject {
