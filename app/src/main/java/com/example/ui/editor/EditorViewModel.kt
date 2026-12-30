@@ -171,6 +171,7 @@ class EditorViewModel(
     private var statsJob: Job? = null
     private var pomodoroJob: Job? = null
     private var lastUndoPushMs = 0L
+    private var lastOverlaySelectedAtMs = 0L
     private var autoSaveEnabled = true
 
     private var tts: TextToSpeech? = null
@@ -322,12 +323,14 @@ class EditorViewModel(
             }
             return
         }
+        val protectOverlaySelection = _uiState.value.selectedOverlayId != null &&
+            (System.currentTimeMillis() - lastOverlaySelectedAtMs) < 550L
         _uiState.update {
             it.copy(
                 activeBlockId = blockId,
                 activeSelection = selection,
                 activeParagraph = p,
-                selectedOverlayId = null,
+                selectedOverlayId = if (protectOverlaySelection) it.selectedOverlayId else null,
                 activeStyle = if (p != null) RichTextHelper.effectiveStyleAt(p.spans, selection) else InlineStyle(),
             )
         }
@@ -865,7 +868,17 @@ class EditorViewModel(
             aspectLocked = isMedia,
         )
         updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + item) }
-        _uiState.update { it.copy(selectedOverlayId = item.id, toolMode = EditorToolMode.TEXT) }
+        lastOverlaySelectedAtMs = System.currentTimeMillis()
+        _uiState.update {
+            it.copy(
+                selectedOverlayId = item.id,
+                activePdfPageIndex = pageIndex,
+                toolMode = EditorToolMode.TEXT,
+                ribbonExpanded = false,
+                focusBlockId = null,
+                focusSliceTarget = null,
+            )
+        }
     }
 
     fun updateOverlay(item: PageOverlayItem) {
@@ -915,7 +928,10 @@ class EditorViewModel(
         _uiState.update { if (it.selectedOverlayId == id) it.copy(selectedOverlayId = null) else it }
     }
 
-    fun selectOverlay(id: String?) { _uiState.update { it.copy(selectedOverlayId = id) } }
+    fun selectOverlay(id: String?) {
+        if (id != null) lastOverlaySelectedAtMs = System.currentTimeMillis()
+        _uiState.update { it.copy(selectedOverlayId = id) }
+    }
 
     fun bringOverlayForward(id: String) {
         val maxZ = _uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0
@@ -941,7 +957,8 @@ class EditorViewModel(
             zIndex = maxZ + 1,
         )
         updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + dup) }
-        _uiState.update { it.copy(selectedOverlayId = dup.id) }
+        lastOverlaySelectedAtMs = System.currentTimeMillis()
+        _uiState.update { it.copy(selectedOverlayId = dup.id, ribbonExpanded = false) }
     }
 
     fun nudgeOverlay(id: String, dx: Float, dy: Float) {
@@ -1257,8 +1274,10 @@ class EditorViewModel(
 
     fun convertImageBlockToOverlay(blockId: String) {
         val img = _uiState.value.document.blocks.firstOrNull { it.id == blockId } as? DocBlock.Image ?: return
-        addOverlay(kind = OverlayKind.IMAGE, fileName = img.fileName)
+        val fileName = img.fileName
+        val targetPage = _uiState.value.activePdfPageIndex
         deleteBlock(blockId)
+        addOverlay(kind = OverlayKind.IMAGE, fileName = fileName, pageIndex = targetPage)
         emitStatus("Converted to overlay")
     }
 
@@ -1452,9 +1471,9 @@ class EditorViewModel(
             doc.copy(blocks = list)
         }
         if (block is DocBlock.Paragraph) {
-            _uiState.update { it.copy(activeBlockId = block.id, focusBlockId = block.id) }
+            _uiState.update { it.copy(activeBlockId = block.id, focusBlockId = block.id, ribbonExpanded = false) }
         } else if (trailingParagraph != null) {
-            _uiState.update { it.copy(activeBlockId = trailingParagraph.id) }
+            _uiState.update { it.copy(activeBlockId = trailingParagraph.id, ribbonExpanded = false, selectedOverlayId = null) }
         }
     }
 

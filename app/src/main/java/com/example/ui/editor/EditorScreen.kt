@@ -103,10 +103,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -137,6 +139,7 @@ fun EditorScreen(
     val snippets by viewModel.snippets.collectAsStateWithLifecycle()
     val citations by viewModel.citations.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val extraColors = LocalWordDocColors.current
     val s = LocalUiStrings.current
     val listState = rememberLazyListState()
@@ -363,6 +366,13 @@ fun EditorScreen(
         if (state.diffLines.isNotEmpty()) showDiff = true
     }
 
+    // Immediately release text focus & IME when an overlay is inserted/selected so OverlayActionMiniBar stays open!
+    LaunchedEffect(state.selectedOverlayId) {
+        if (state.selectedOverlayId != null) {
+            focusManager.clearFocus(force = true)
+        }
+    }
+
     val pagePaper = setup.pageColorArgb?.let { Color(it) } ?: extraColors.pagePaper
     val paperIsDark = pagePaper.luminance() < 0.35f
     val inkColor = if (paperIsDark) Color(0xFFE3E7EE) else Color(0xFF1F242D)
@@ -475,6 +485,10 @@ fun EditorScreen(
                                     text = "${setup.pageSize.label} • ${state.stats.words}w • p.${clampedActivePageIdx + 1}/$unifiedTotalPages • ${if (state.isSaving) "…" else state.lastSavedLabel}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 if (state.pomodoroRunning) {
                                     Text(
@@ -482,6 +496,8 @@ fun EditorScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -497,18 +513,6 @@ fun EditorScreen(
                                 tint = if (state.toolMode == EditorToolMode.INK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                        if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
-                            IconButton(
-                                onClick = { showThumbnailStrip = !showThumbnailStrip },
-                                modifier = Modifier.testTag("editor_pages_strip_toggle"),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.ViewCarousel,
-                                    contentDescription = "Pages thumbnail strip",
-                                    tint = if (showThumbnailStrip) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
                         IconButton(onClick = { viewModel.setShowPreviewScreen(true) }, modifier = Modifier.testTag("editor_preview_button")) {
                             Icon(Icons.Outlined.Preview, contentDescription = s.preview)
                         }
@@ -521,6 +525,18 @@ fun EditorScreen(
                         Box {
                             IconButton(onClick = { showOverflowMenu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                             DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                                if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (showThumbnailStrip) "Hide Pages Strip" else "Pages Strip") },
+                                        leadingIcon = { Icon(Icons.Outlined.ViewCarousel, null) },
+                                        onClick = { showOverflowMenu = false; showThumbnailStrip = !showThumbnailStrip },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Manage Pages ($unifiedTotalPages)") },
+                                        leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                                        onClick = { showOverflowMenu = false; showPageManager = true },
+                                    )
+                                }
                                 DropdownMenuItem(text = { Text(s.save) }, leadingIcon = { Icon(Icons.Outlined.Save, null) }, onClick = { showOverflowMenu = false; viewModel.saveNow() })
                                 DropdownMenuItem(text = { Text(s.undo) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Undo, null) }, enabled = state.canUndo, onClick = { showOverflowMenu = false; viewModel.undo() })
                                 DropdownMenuItem(text = { Text(s.redo) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Redo, null) }, enabled = state.canRedo, onClick = { showOverflowMenu = false; viewModel.redo() })
@@ -1111,6 +1127,7 @@ fun EditorScreen(
                         onCrop = if (selectedOverlay.kind == com.example.data.model.OverlayKind.IMAGE && selectedOverlay.fileName != null) {
                             { cropOverlayTarget = selectedOverlay }
                         } else null,
+                        modifier = Modifier.testTag("overlay_action_mini_bar"),
                     )
                 }
 
