@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.data.io.DocxEngine
+import com.example.data.io.OdtEngine
 import com.example.data.io.PdfExportEngine
 import com.example.data.io.PdfStudioEngine
 import com.example.data.io.RtfEngine
@@ -35,10 +36,13 @@ import java.util.zip.ZipOutputStream
 enum class ExportFormat(val extension: String, val mimeType: String, val label: String) {
     DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Word (.docx)"),
     PDF("pdf", "application/pdf", "PDF (.pdf)"),
+    RTF("rtf", "application/rtf", "Rich Text (.rtf)"),
+    ODT("odt", "application/vnd.oasis.opendocument.text", "OpenDoc (.odt)"),
     HTML("html", "text/html", "Web (.html)"),
     MARKDOWN("md", "text/markdown", "Markdown (.md)"),
     TXT("txt", "text/plain", "Text (.txt)"),
     PNG("png", "image/png", "Page Image (.png)"),
+    JPG("jpg", "image/jpeg", "Page Image (.jpg)"),
     CSV("csv", "text/csv", "Tables (.csv)");
 
     fun buildFileName(rawTitle: String, suffix: String = ""): String {
@@ -284,10 +288,13 @@ class DocumentRepository(
         when (format) {
             ExportFormat.DOCX -> DocxEngine.exportDocx(context, doc, out)
             ExportFormat.PDF -> PdfExportEngine.exportPdf(context, doc, out)
+            ExportFormat.RTF -> out.write(RtfEngine.toRtf(doc).toByteArray(Charsets.UTF_8))
+            ExportFormat.ODT -> OdtEngine.exportOdt(doc, out)
             ExportFormat.HTML -> out.write(TextFormatsEngine.toHtml(doc).toByteArray(Charsets.UTF_8))
             ExportFormat.MARKDOWN -> out.write(TextFormatsEngine.toMarkdown(doc).toByteArray(Charsets.UTF_8))
             ExportFormat.TXT -> out.write(TextFormatsEngine.toPlainText(doc).toByteArray(Charsets.UTF_8))
             ExportFormat.PNG -> PdfExportEngine.exportFirstPagePng(context, doc, out)
+            ExportFormat.JPG -> PdfExportEngine.exportFirstPageJpg(context, doc, out)
             ExportFormat.CSV -> {
                 val tables = doc.blocks.filterIsInstance<com.example.data.model.DocBlock.Table>()
                 val csv = tables.joinToString("\n\n") { TableFormulaEngine.toCsv(it) }

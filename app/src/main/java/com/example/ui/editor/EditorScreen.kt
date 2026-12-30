@@ -98,6 +98,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -138,6 +144,7 @@ fun EditorScreen(
     val signatures by viewModel.signatures.collectAsStateWithLifecycle()
     val snippets by viewModel.snippets.collectAsStateWithLifecycle()
     val citations by viewModel.citations.collectAsStateWithLifecycle()
+    val allDocuments by viewModel.allDocuments.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val extraColors = LocalWordDocColors.current
@@ -180,6 +187,14 @@ fun EditorScreen(
     var showThemes by remember { mutableStateOf(false) }
     var showWatermark by remember { mutableStateOf(false) }
     var showDocProperties by remember { mutableStateOf(false) }
+    var showGoTo by remember { mutableStateOf(false) }
+    var showParaTools by remember { mutableStateOf(false) }
+    var showInspect by remember { mutableStateOf(false) }
+    var showReviewingPane by remember { mutableStateOf(false) }
+    var showCombineDocs by remember { mutableStateOf(false) }
+    var showMailMerge by remember { mutableStateOf(false) }
+    var showEnvelopes by remember { mutableStateOf(false) }
+    var showImmersiveReader by remember { mutableStateOf(false) }
     var cropOverlayTarget by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
     var cropBlockTarget by remember { mutableStateOf<DocBlock.Image?>(null) }
     var designEditPageIndex by remember { mutableStateOf<Int?>(null) }
@@ -235,6 +250,18 @@ fun EditorScreen(
         if (uri != null) viewModel.exportToUri(ExportFormat.CSV, uri)
         pendingExportFormat = null
     }
+    val rtfExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.RTF.mimeType)) { uri ->
+        if (uri != null) viewModel.exportToUri(ExportFormat.RTF, uri)
+        pendingExportFormat = null
+    }
+    val odtExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.ODT.mimeType)) { uri ->
+        if (uri != null) viewModel.exportToUri(ExportFormat.ODT, uri)
+        pendingExportFormat = null
+    }
+    val jpgExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.JPG.mimeType)) { uri ->
+        if (uri != null) viewModel.exportToUri(ExportFormat.JPG, uri)
+        pendingExportFormat = null
+    }
 
     // Offline / system Voice Dictation
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -259,10 +286,13 @@ fun EditorScreen(
         when (format) {
             ExportFormat.PDF -> pdfExportLauncher.launch(fileName)
             ExportFormat.DOCX -> docxExportLauncher.launch(fileName)
+            ExportFormat.RTF -> rtfExportLauncher.launch(fileName)
+            ExportFormat.ODT -> odtExportLauncher.launch(fileName)
             ExportFormat.HTML -> htmlExportLauncher.launch(fileName)
             ExportFormat.MARKDOWN -> mdExportLauncher.launch(fileName)
             ExportFormat.TXT -> txtExportLauncher.launch(fileName)
             ExportFormat.PNG -> pngExportLauncher.launch(fileName)
+            ExportFormat.JPG -> jpgExportLauncher.launch(fileName)
             ExportFormat.CSV -> csvExportLauncher.launch(fileName)
         }
     }
@@ -420,6 +450,18 @@ fun EditorScreen(
             add(CommandEntry("Themes & Styles", s.tabLayout) { showThemes = true })
             add(CommandEntry("Watermark Gallery", s.tabLayout) { showWatermark = true })
             add(CommandEntry("Document Properties", s.tabReview) { showDocProperties = true })
+            add(CommandEntry("Go To (Page / Heading / Table)", s.tabHome) { showGoTo = true })
+            add(CommandEntry("Paragraph & Text Effects", s.tabHome) { showParaTools = true })
+            add(CommandEntry("Toggle Formatting Marks (¶)", s.tabHome) { viewModel.toggleFormattingMarks() })
+            add(CommandEntry("Inspect Document (Privacy)", s.tabReview) { showInspect = true })
+            add(CommandEntry("Reviewing & Accessibility Pane", s.tabReview) { viewModel.runProofingCheck(); showReviewingPane = true })
+            add(CommandEntry(if (state.document.markedAsFinal) "Unlock Final Mode" else "Mark as Final", s.tabReview) { viewModel.setMarkedAsFinal(!state.document.markedAsFinal) })
+            add(CommandEntry("Combine Document", s.tabReview) { showCombineDocs = true })
+            add(CommandEntry("Mail Merge Lite (CSV)", s.tabLayout) { showMailMerge = true })
+            add(CommandEntry("Envelopes & Labels", s.tabLayout) { showEnvelopes = true })
+            add(CommandEntry("Immersive Reader", s.tabView) { showImmersiveReader = true })
+            add(CommandEntry("Export All Pages to Gallery (PNG)", s.share) { viewModel.exportPagesToGallery(asJpg = false) })
+            add(CommandEntry("Export All Pages to Gallery (JPG)", s.share) { viewModel.exportPagesToGallery(asJpg = true) })
             add(CommandEntry(s.table, s.tabInsert) { showTablePicker = true })
             add(CommandEntry(s.picture, s.tabInsert) { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
             add(CommandEntry(s.drawPad, s.tabInsert) { showDrawing = true })
@@ -463,7 +505,28 @@ fun EditorScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(extraColors.deskBackground)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(extraColors.deskBackground)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
+                    when (ev.key) {
+                        Key.B -> { viewModel.toggleBold(); true }
+                        Key.I -> { viewModel.toggleItalic(); true }
+                        Key.U -> { viewModel.toggleUnderline(); true }
+                        Key.Z -> { viewModel.undo(); true }
+                        Key.Y -> { viewModel.redo(); true }
+                        Key.S -> { viewModel.saveNow(); true }
+                        Key.F -> { viewModel.setFindBarVisible(true); true }
+                        Key.A -> { viewModel.selectAllInActiveParagraph(); true }
+                        Key.P -> { viewModel.printCurrentDocument(context); true }
+                        Key.G -> { showGoTo = true; true }
+                        else -> false
+                    }
+                } else false
+            },
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Editor Chrome
             Surface(
@@ -562,6 +625,17 @@ fun EditorScreen(
                     if (state.document.wordGoal > 0) {
                         val prog = (state.stats.words.toFloat() / state.document.wordGoal).coerceIn(0f, 1f)
                         LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth().height(2.5.dp))
+                    }
+
+                    state.autoRecoverDraft?.let { draft ->
+                        AutoRecoverBanner(
+                            draftTitle = draft.title.ifBlank { "Untitled" },
+                            onRestore = viewModel::restoreAutoRecoverDraft,
+                            onDiscard = viewModel::discardAutoRecoverDraft,
+                        )
+                    }
+                    if (state.document.markedAsFinal) {
+                        MarkAsFinalBanner(onUnlock = { viewModel.setMarkedAsFinal(false) })
                     }
 
                     AnimatedVisibility(visible = setup.showRuler && !isPdfMode) {
@@ -938,6 +1012,8 @@ fun EditorScreen(
                                                                                 onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
                                                                                 onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
                                                                                 isActive = isAct,
+                                                                                showFormattingMarks = setup.showFormattingMarks,
+                                                                                readOnlyDoc = state.document.markedAsFinal,
                                                                             )
                                                                             is DocBlock.Table -> TableBlockItem(
                                                                                 block = block, isActive = isAct, inkColor = pInk, zoomScale = ptScale.coerceIn(0.6f, 1.5f),
@@ -1090,6 +1166,8 @@ fun EditorScreen(
                                         onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
                                         onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
                                         isActive = isAct,
+                                        showFormattingMarks = setup.showFormattingMarks,
+                                        readOnlyDoc = state.document.markedAsFinal,
                                     )
                                     is DocBlock.Table -> TableBlockItem(
                                         block = block, isActive = isAct, inkColor = inkColor, zoomScale = state.zoomPercent,
@@ -1267,6 +1345,15 @@ fun EditorScreen(
                         onOpenThemes = { showThemes = true },
                         onOpenWatermark = { showWatermark = true },
                         onOpenDocProperties = { showDocProperties = true },
+                        onOpenGoTo = { showGoTo = true },
+                        onOpenParaTools = { showParaTools = true },
+                        onOpenInspect = { showInspect = true },
+                        onOpenReviewingPane = { showReviewingPane = true },
+                        onOpenCombineDocs = { showCombineDocs = true },
+                        onOpenMailMerge = { showMailMerge = true },
+                        onOpenEnvelopes = { showEnvelopes = true },
+                        onOpenImmersiveReader = { showImmersiveReader = true },
+                        onExportGalleryBatch = { viewModel.exportPagesToGallery(asJpg = false) },
                     )
                 } else {
                     Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
@@ -1439,6 +1526,60 @@ fun EditorScreen(
         onShare = { fmt -> viewModel.shareDocument(fmt) { intent -> context.startActivity(Intent.createChooser(intent, null)) } },
         onPrint = { viewModel.printCurrentDocument(context) },
         onDismiss = { showExport = false },
+    )
+    if (showGoTo) GoToDialog(
+        doc = state.document,
+        totalPages = unifiedTotalPages,
+        onGoToPage = { pgIdx -> viewModel.scrollToPage(pgIdx) },
+        onGoToBlock = viewModel::jumpToBlock,
+        onDismiss = { showGoTo = false },
+    )
+    if (showParaTools) ParagraphToolsDialog(
+        activeBlock = state.activeParagraph,
+        showFormattingMarks = setup.showFormattingMarks,
+        onToggleFormattingMarks = { viewModel.toggleFormattingMarks(it) },
+        onUpdateParagraph = { fn -> viewModel.updateActiveParagraphProps(fn) },
+        onToggleDoubleStrike = viewModel::toggleDoubleStrike,
+        onToggleCase = viewModel::toggleActiveCase,
+        onSortParagraphs = viewModel::sortConsecutiveParagraphs,
+        onDuplicateActiveBlock = viewModel::duplicateActiveBlock,
+        onPastePlainText = viewModel::pastePlainTextFromClipboard,
+        onDismiss = { showParaTools = false },
+    )
+    if (showInspect) InspectDocumentDialog(
+        doc = state.document,
+        onClean = viewModel::inspectAndCleanDocument,
+        onDismiss = { showInspect = false },
+    )
+    if (showReviewingPane) ReviewingAndAccessibilityDialog(
+        doc = state.document,
+        stats = state.stats,
+        proofIssues = state.proofIssues,
+        onJumpToBlock = viewModel::jumpToBlock,
+        onDeleteComment = viewModel::deleteComment,
+        onToggleResolveComment = viewModel::toggleCommentResolved,
+        onDismiss = { showReviewingPane = false },
+    )
+    if (showCombineDocs) CombineDocumentsDialog(
+        currentDocId = state.document.id,
+        documents = allDocuments,
+        onCombine = viewModel::combineWithDocument,
+        onDismiss = { showCombineDocs = false },
+    )
+    if (showMailMerge) MailMergeLiteDialog(
+        doc = state.document,
+        onInsertToken = { token -> viewModel.insertRawText(token) },
+        onExportMergedPdf = viewModel::exportMailMergedPdf,
+        onDismiss = { showMailMerge = false },
+    )
+    if (showEnvelopes) EnvelopesAndLabelsDialog(
+        onApplyEnvelope = viewModel::applyEnvelopeLayout,
+        onInsertLabelSheet = viewModel::insertLabelGrid,
+        onDismiss = { showEnvelopes = false },
+    )
+    if (showImmersiveReader) ImmersiveReaderDialog(
+        doc = state.document,
+        onDismiss = { showImmersiveReader = false },
     )
 }
 

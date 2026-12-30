@@ -72,6 +72,37 @@ object PdfExportEngine {
             }
         }
 
+    suspend fun exportFirstPageJpg(context: Context, doc: WordDocument, out: OutputStream) =
+        withContext(Dispatchers.IO) {
+            val tmpFile = java.io.File(context.cacheDir, "snap_${System.currentTimeMillis()}.pdf")
+            try {
+                tmpFile.outputStream().use { exportPdf(context, doc, it) }
+                val bmp = PdfStudioEngine.renderPdfPageBitmap(tmpFile, 0, maxWidthPx = 1240)
+                if (bmp != null) {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    bmp.recycle()
+                }
+            } finally {
+                tmpFile.delete()
+            }
+        }
+
+    /**
+     * Streams multiple cloned WordDocuments (used by Mail Merge Lite) into a single multi-page PDF.
+     */
+    suspend fun exportMergedPdf(context: Context, docs: List<WordDocument>, out: OutputStream) =
+        withContext(Dispatchers.IO) {
+            if (docs.isEmpty()) return@withContext
+            val combinedBlocks = mutableListOf<com.example.data.model.DocBlock>()
+            docs.forEachIndexed { idx, d ->
+                if (idx > 0) combinedBlocks.add(com.example.data.model.DocBlock.PageBreak())
+                combinedBlocks.addAll(d.blocks)
+            }
+            val merged = docs.first().copy(blocks = combinedBlocks)
+            val pdf = renderPdfDocument(context, merged)
+            try { pdf.writeTo(out) } finally { pdf.close() }
+        }
+
     fun printDocument(context: Context, doc: WordDocument) {
         val printManager = context.getSystemService(PrintManager::class.java) ?: return
         val adapter = object : PrintDocumentAdapter() {

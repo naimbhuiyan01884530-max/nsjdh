@@ -197,6 +197,15 @@ fun WordRibbonContainer(
     onOpenThemes: () -> Unit = {},
     onOpenWatermark: () -> Unit = {},
     onOpenDocProperties: () -> Unit = {},
+    onOpenGoTo: () -> Unit = {},
+    onOpenParaTools: () -> Unit = {},
+    onOpenInspect: () -> Unit = {},
+    onOpenReviewingPane: () -> Unit = {},
+    onOpenCombineDocs: () -> Unit = {},
+    onOpenMailMerge: () -> Unit = {},
+    onOpenEnvelopes: () -> Unit = {},
+    onOpenImmersiveReader: () -> Unit = {},
+    onExportGalleryBatch: () -> Unit = {},
 ) {
     val activeStyle = state.activeStyle
     val activeP = state.activeParagraph
@@ -341,7 +350,7 @@ fun WordRibbonContainer(
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         when (state.activeRibbonTab) {
-                            RibbonTab.HOME -> HomeRibbonContent(state, viewModel, onOpenSnippets, onOpenClipboard)
+                            RibbonTab.HOME -> HomeRibbonContent(state, viewModel, onOpenSnippets, onOpenClipboard, onOpenGoTo, onOpenParaTools)
                             RibbonTab.INSERT -> InsertRibbonContent(
                                 viewModel = viewModel,
                                 onPickImage = onPickImage,
@@ -362,9 +371,9 @@ fun WordRibbonContainer(
                                 onOpenInsertStudio = onOpenInsertStudio,
                             )
                             RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers)
-                            RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout, onOpenThemes, onOpenWatermark)
-                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties)
-                            RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline, onOpenLayers)
+                            RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout, onOpenThemes, onOpenWatermark, onOpenEnvelopes, onOpenMailMerge)
+                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties, onOpenInspect, onOpenReviewingPane, onOpenCombineDocs)
+                            RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline, onOpenLayers, onOpenImmersiveReader, onExportGalleryBatch)
                         }
                     }
                 }
@@ -374,7 +383,14 @@ fun WordRibbonContainer(
 }
 
 @Composable
-private fun HomeRibbonContent(state: EditorUiState, viewModel: EditorViewModel, onOpenSnippets: () -> Unit, onOpenClipboard: () -> Unit) {
+private fun HomeRibbonContent(
+    state: EditorUiState,
+    viewModel: EditorViewModel,
+    onOpenSnippets: () -> Unit,
+    onOpenClipboard: () -> Unit,
+    onOpenGoTo: () -> Unit = {},
+    onOpenParaTools: () -> Unit = {},
+) {
     val activeStyle = state.activeStyle
     val activeP = state.activeParagraph
     val s = LocalUiStrings.current
@@ -403,6 +419,11 @@ private fun HomeRibbonContent(state: EditorUiState, viewModel: EditorViewModel, 
                 activeP.locked,
             ) { viewModel.toggleParagraphLock(activeP.id) }
             QuickIconToggle(Icons.Outlined.DeleteSweep, s.clear, false, enabled = !activeP.locked) { viewModel.clearParagraphText(activeP.id) }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RibbonActionTile(Icons.Outlined.Search, "Go To", Modifier.weight(1f), onOpenGoTo)
+            RibbonActionTile(Icons.Outlined.TextFields, "Para & FX", Modifier.weight(1f), onOpenParaTools)
+            RibbonActionTile(Icons.Outlined.ViewHeadline, if (state.document.pageSetup.showFormattingMarks) "¶ On" else "¶ Off", Modifier.weight(1f)) { viewModel.toggleFormattingMarks() }
         }
     }
 
@@ -670,6 +691,8 @@ private fun LayoutRibbonContent(
     onOpenCustomLayout: () -> Unit,
     onOpenThemes: () -> Unit = {},
     onOpenWatermark: () -> Unit = {},
+    onOpenEnvelopes: () -> Unit = {},
+    onOpenMailMerge: () -> Unit = {},
 ) {
     val setup = state.document.pageSetup
     val s = LocalUiStrings.current
@@ -681,6 +704,10 @@ private fun LayoutRibbonContent(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         RibbonActionTile(Icons.Outlined.BorderOuter, "${s.margins} / ${s.pageBorder}", Modifier.weight(1f), onOpenCustomLayout)
         RibbonActionTile(Icons.Outlined.TextFields, s.headerFooter, Modifier.weight(1f), onOpenHeaderFooter)
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RibbonActionTile(Icons.Outlined.Article, "Mail Merge", Modifier.weight(1f), onOpenMailMerge)
+        RibbonActionTile(Icons.Outlined.NoteAlt, "Envelopes", Modifier.weight(1f), onOpenEnvelopes)
     }
 
     RibbonSectionLabel("${s.pageSize} (${setup.effWidthPt()}×${setup.effHeightPt()} pt)")
@@ -749,6 +776,9 @@ private fun ReviewRibbonContent(
     onOpenFootnotes: () -> Unit,
     onStartDictation: () -> Unit,
     onOpenDocProperties: () -> Unit = {},
+    onOpenInspect: () -> Unit = {},
+    onOpenReviewingPane: () -> Unit = {},
+    onOpenCombineDocs: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     val mins = state.pomodoroSecondsLeft / 60
@@ -770,6 +800,16 @@ private fun ReviewRibbonContent(
             RibbonActionTile(Icons.Outlined.Article, "Doc Info", Modifier.weight(1f), onOpenDocProperties)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RibbonActionTile(Icons.Outlined.Spellcheck, "Reviewing", Modifier.weight(1f)) { viewModel.runProofingCheck(); onOpenReviewingPane() }
+            RibbonActionTile(Icons.Outlined.DeleteSweep, "Inspect", Modifier.weight(1f), onOpenInspect)
+            RibbonActionTile(
+                if (state.document.markedAsFinal) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                if (state.document.markedAsFinal) "Final On" else "Mark Final",
+                Modifier.weight(1f),
+            ) { viewModel.setMarkedAsFinal(!state.document.markedAsFinal) }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RibbonActionTile(Icons.Outlined.SnippetFolder, "Combine", Modifier.weight(1f), onOpenCombineDocs)
             RibbonActionTile(Icons.Outlined.Timer, if (state.pomodoroRunning) "%02d:%02d".format(mins, secs) else s.timer, Modifier.weight(1f), viewModel::togglePomodoro)
         }
     }
@@ -782,6 +822,8 @@ private fun ViewRibbonContent(
     viewModel: EditorViewModel,
     onOpenOutline: () -> Unit,
     onOpenLayers: () -> Unit,
+    onOpenImmersiveReader: () -> Unit = {},
+    onExportGalleryBatch: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -791,6 +833,10 @@ private fun ViewRibbonContent(
         }
         RibbonActionTile(Icons.Outlined.Layers, "Layers", Modifier.weight(1f), onOpenLayers)
         RibbonActionTile(Icons.Outlined.Visibility, s.focusMode, Modifier.weight(1f), viewModel::toggleFocusMode)
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RibbonActionTile(Icons.Outlined.MenuBook, "Immersive Reader", Modifier.weight(1f), onOpenImmersiveReader)
+        RibbonActionTile(Icons.Outlined.Image, "Save All Pages", Modifier.weight(1f), onExportGalleryBatch)
     }
 
     RibbonSectionLabel(s.layoutMode)

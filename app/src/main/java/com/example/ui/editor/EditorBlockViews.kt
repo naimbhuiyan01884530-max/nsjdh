@@ -98,6 +98,9 @@ import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
 import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableStylePreset
+import com.example.data.model.TextEffectStyle
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.style.TextDirection
 import com.example.data.util.ImageHelper
 import com.example.data.util.ScanFilterHelper
 import com.example.data.util.TableFormulaEngine
@@ -143,6 +146,8 @@ fun ParagraphBlockItem(
     onMergeWithPrevious: () -> Unit,
     onToggleChecklist: () -> Unit,
     isActive: Boolean = false,
+    showFormattingMarks: Boolean = false,
+    readOnlyDoc: Boolean = false,
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val focusRequester = remember(block.id) { FocusRequester() }
@@ -181,17 +186,27 @@ fun ParagraphBlockItem(
 
     val baseFont = if (block.kind == ParagraphKind.CODE) JetBrainsMonoFontFamily else resolveFontFamily(block.defaultFontFamily)
     val baseSize = (block.defaultFontSizeSp * zoomScale).coerceIn(10f, 76f)
+    val fxShadow = when (block.textEffect) {
+        TextEffectStyle.SHADOW -> Shadow(color = inkColor.copy(alpha = 0.42f), offset = Offset(2f, 2f), blurRadius = 4f)
+        TextEffectStyle.OUTLINE -> Shadow(color = inkColor.copy(alpha = 0.7f), offset = Offset(0f, 0f), blurRadius = 2.5f)
+        TextEffectStyle.GLOW -> Shadow(color = primary.copy(alpha = 0.65f), offset = Offset(0f, 0f), blurRadius = 9f)
+        TextEffectStyle.NONE -> null
+    }
     val textStyle = TextStyle(
         fontFamily = baseFont,
         fontSize = baseSize.sp,
         lineHeight = (baseSize * block.lineSpacingMultiplier).sp,
+        letterSpacing = if (block.letterSpacingSp != 0f) block.letterSpacingSp.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+        textDirection = if (block.isRtl) TextDirection.Rtl else TextDirection.Content,
+        shadow = fxShadow,
         fontWeight = if (block.kind.isBoldDefault) FontWeight.Bold else FontWeight.Normal,
         fontStyle = if (block.kind == ParagraphKind.QUOTE) FontStyle.Italic else FontStyle.Normal,
-        color = when (block.kind) {
-            ParagraphKind.SUBTITLE -> mutedInkColor
+        color = when {
+            block.textEffect == TextEffectStyle.OUTLINE -> inkColor.copy(alpha = 0.25f)
+            block.kind == ParagraphKind.SUBTITLE -> mutedInkColor
             else -> inkColor
         }.let { if (block.listType == ListType.CHECKLIST && block.isChecked) it.copy(alpha = 0.52f) else it },
-        textAlign = textAlign,
+        textAlign = if (block.isRtl && block.align == DocAlign.LEFT) TextAlign.End else textAlign,
         textDecoration = if (block.listType == ListType.CHECKLIST && block.isChecked) TextDecoration.LineThrough else TextDecoration.None,
     )
 
@@ -327,8 +342,8 @@ fun ParagraphBlockItem(
                 else onFocused(updated.selection)
             },
             textStyle = textStyle,
-            readOnly = block.locked,
-            cursorBrush = SolidColor(if (block.locked) Color.Transparent else primary),
+            readOnly = block.locked || readOnlyDoc,
+            cursorBrush = SolidColor(if (block.locked || readOnlyDoc) Color.Transparent else primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
                 .weight(1f)
@@ -357,6 +372,14 @@ fun ParagraphBlockItem(
                 }
             },
         )
+        if (showFormattingMarks) {
+            Text(
+                text = "¶",
+                fontSize = (baseSize * 0.78f).sp,
+                color = primary.copy(alpha = 0.48f),
+                modifier = Modifier.padding(start = 2.dp, top = 1.dp),
+            )
+        }
     }
 }
 

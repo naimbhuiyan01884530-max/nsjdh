@@ -66,7 +66,7 @@ object RichTextHelper {
                 val st = span.style
                 val decorations = buildList {
                     if (st.underline || st.linkUrl != null) add(TextDecoration.Underline)
-                    if (st.strikethrough) add(TextDecoration.LineThrough)
+                    if (st.strikethrough || st.doubleStrike) add(TextDecoration.LineThrough)
                 }
                 val decoration = when (decorations.size) {
                     0 -> null
@@ -103,6 +103,7 @@ object RichTextHelper {
                             st.superscript || st.subscript -> (block.defaultFontSizeSp * 0.72f).sp
                             else -> androidx.compose.ui.unit.TextUnit.Unspecified
                         },
+                        letterSpacing = st.letterSpacingSp?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
                     ),
                     start = start,
                     end = end,

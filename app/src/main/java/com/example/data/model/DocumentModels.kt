@@ -13,6 +13,15 @@ enum class SortMode(val label: String) {
     MODIFIED("Recent"),
     TITLE("Name"),
     WORD_COUNT("Words"),
+    SIZE("Size"),
+    PAGES("Pages"),
+}
+
+enum class TextEffectStyle(val label: String) {
+    NONE("None"),
+    SHADOW("Shadow"),
+    OUTLINE("Outline"),
+    GLOW("Glow"),
 }
 
 enum class RibbonTab(val label: String) {
@@ -263,6 +272,7 @@ data class InlineStyle(
     val italic: Boolean = false,
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
+    val doubleStrike: Boolean = false,
     val superscript: Boolean = false,
     val subscript: Boolean = false,
     val colorArgb: Int? = null,
@@ -273,7 +283,7 @@ data class InlineStyle(
     val linkUrl: String? = null,
 ) {
     fun isEmpty(): Boolean =
-        !bold && !italic && !underline && !strikethrough &&
+        !bold && !italic && !underline && !strikethrough && !doubleStrike &&
             !superscript && !subscript &&
             colorArgb == null && highlightArgb == null &&
             fontFamily == null && fontSizeSp == null &&
@@ -379,6 +389,11 @@ sealed class DocBlock {
         val borderStyle: ParagraphBorderStyle = ParagraphBorderStyle.NONE,
         val dropCap: Boolean = false,
         val locked: Boolean = false,
+        val isRtl: Boolean = false,
+        val keepWithNext: Boolean = false,
+        val pageBreakBefore: Boolean = false,
+        val letterSpacingSp: Float = 0f,
+        val textEffect: TextEffectStyle = TextEffectStyle.NONE,
     ) : DocBlock()
 
     data class Table(
@@ -563,6 +578,7 @@ data class PageSetup(
     val showRuler: Boolean = false,
     val showGridlines: Boolean = false,
     val showLineNumbers: Boolean = false,
+    val showFormattingMarks: Boolean = false,
     val twoColumnHint: Boolean = false,
     val snapEnabled: Boolean = true,
     val pageDesignOverrides: Map<Int, PageDesignOverride> = emptyMap(),
@@ -632,6 +648,7 @@ data class WordDocument(
     val sourcePdfFile: String? = null,
     val pdfPageTransforms: List<PdfPageTransform> = emptyList(),
     val trackChangesEnabled: Boolean = false,
+    val markedAsFinal: Boolean = false,
     val wordGoal: Int = 0,
     val pinHash: String? = null,
     val metadata: DocumentMetadata = DocumentMetadata(),

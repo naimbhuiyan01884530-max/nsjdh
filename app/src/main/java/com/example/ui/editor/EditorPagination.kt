@@ -95,6 +95,8 @@ private data class LayoutCacheKey(
     val lineSpacing: Float,
     val kind: ParagraphKind,
     val align: DocAlign,
+    val letterSpacingSp: Float,
+    val isRtl: Boolean,
 )
 
 /**
@@ -132,6 +134,9 @@ object ParagraphLayoutHelper {
             color = if (block.kind == ParagraphKind.SUBTITLE) mutedInk else defaultInk
             textSize = baseSize
             typeface = baseTf
+            if (block.letterSpacingSp != 0f) {
+                letterSpacing = (block.letterSpacingSp / baseSize).coerceIn(-0.15f, 0.8f)
+            }
         }
 
         val txt = block.text.ifEmpty { " " }
@@ -211,6 +216,8 @@ object ParagraphLayoutHelper {
             lineSpacing = block.lineSpacingMultiplier,
             kind = block.kind,
             align = block.align,
+            letterSpacingSp = block.letterSpacingSp,
+            isRtl = block.isRtl,
         )
         synchronized(cacheLock) {
             metricsCache[key]?.let { return it }
@@ -299,6 +306,9 @@ fun paginateBlocks(
             }
 
             is DocBlock.Paragraph -> {
+                if (block.pageBreakBefore && cur.isNotEmpty()) {
+                    flushPage()
+                }
                 val indentPx = block.indentLevel * 16f + block.firstLineIndentDp +
                     (if (block.listType != ListType.NONE) 14f else 0f) +
                     (if (block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT) 10f else 0f)
@@ -325,6 +335,18 @@ fun paginateBlocks(
                 val lineCount = metrics.lineStarts.size.coerceAtLeast(1)
                 val spaceBefore = block.spaceBeforeDp + extraTop
                 val spaceAfter = block.spaceAfterDp.coerceAtLeast(3f) + extraBottom
+
+                // Keep-with-next: if next block exists and wouldn't fit together, push this paragraph to next page
+                if (block.keepWithNext && cur.isNotEmpty() && idx + 1 < blocks.size) {
+                    val nextBlock = blocks[idx + 1]
+                    val nextMinH = when (nextBlock) {
+                        is DocBlock.Paragraph -> nextBlock.defaultFontSizeSp * nextBlock.lineSpacingMultiplier + 8f
+                        else -> estimateBlockHeightPt(nextBlock, colW, fullW, pageCap).coerceAtMost(96f)
+                    }
+                    if (usedY + spaceBefore + metrics.totalHeight + spaceAfter + nextMinH > pageCap) {
+                        flushPage()
+                    }
+                }
 
                 // Fast path: entire paragraph fits on current page
                 if (usedY + spaceBefore + metrics.totalHeight + spaceAfter <= pageCap) {

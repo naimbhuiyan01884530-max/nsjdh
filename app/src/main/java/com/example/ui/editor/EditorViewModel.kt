@@ -12,8 +12,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.WordDocApplication
+import com.example.data.io.GalleryExportHelper
 import com.example.data.io.PdfExportEngine
+import com.example.data.local.AutoRecoverStore
 import com.example.data.local.CitationEntity
+import com.example.data.local.DocumentEntity
 import com.example.data.local.DocumentRepository
 import com.example.data.local.ExportFormat
 import com.example.data.local.PreferencesManager
@@ -134,6 +137,7 @@ data class EditorUiState(
     val focusBlockId: String? = null,
     val focusSliceTarget: FocusSliceTarget? = null,
     val scrollToPageEvent: Pair<Long, Int>? = null,
+    val autoRecoverDraft: WordDocument? = null,
     val statusMessage: String? = null,
 )
 
@@ -165,6 +169,9 @@ class EditorViewModel(
     val citations: StateFlow<List<CitationEntity>> = repository.citationsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allDocuments: StateFlow<List<DocumentEntity>> = repository.documentsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val undoStack = ArrayDeque<WordDocument>(40)
     private val redoStack = ArrayDeque<WordDocument>(40)
     private var autoSaveJob: Job? = null
@@ -182,6 +189,9 @@ class EditorViewModel(
             val prefs = preferences.preferencesFlow.first()
             autoSaveEnabled = prefs.autoSaveEnabled
             val loaded = repository.loadDocument(documentId) ?: WordDocument(id = documentId)
+            val recovery = withContext(Dispatchers.IO) {
+                AutoRecoverStore.readNewerDraft(getApplication(), documentId, loaded.updatedAt)
+            }
             val stats = withContext(Dispatchers.Default) { ProofingEngine.computeStats(loaded) }
             val firstP = loaded.blocks.firstOrNull { it is DocBlock.Paragraph } as? DocBlock.Paragraph
             _uiState.update {
@@ -192,6 +202,7 @@ class EditorViewModel(
                     activeBlockId = firstP?.id,
                     activeParagraph = firstP,
                     stats = stats,
+                    autoRecoverDraft = recovery,
                     lastSavedLabel = formatTime(loaded.updatedAt),
                 )
             }
@@ -241,6 +252,9 @@ class EditorViewModel(
                 recomputeFindMatches()
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            AutoRecoverStore.writeDraft(getApplication(), doc.copy(updatedAt = System.currentTimeMillis()))
+        }
         if (autoSaveEnabled) {
             autoSaveJob?.cancel()
             autoSaveJob = viewModelScope.launch {
@@ -266,6 +280,7 @@ class EditorViewModel(
     private suspend fun saveNowInternal(doc: WordDocument) {
         _uiState.update { it.copy(isSaving = true) }
         val entity = repository.saveDocument(doc)
+        withContext(Dispatchers.IO) { AutoRecoverStore.clearDraft(getApplication(), doc.id) }
         _uiState.update {
             it.copy(
                 isSaving = false,
@@ -567,6 +582,10 @@ class EditorViewModel(
     fun consumeFocusSliceTarget() { _uiState.update { it.copy(focusSliceTarget = null) } }
     fun consumeScrollEvent() { _uiState.update { it.copy(scrollToBlockEvent = null) } }
     fun consumeScrollToPageEvent() { _uiState.update { it.copy(scrollToPageEvent = null) } }
+
+    fun scrollToPage(pageIndex: Int) {
+        _uiState.update { it.copy(activePdfPageIndex = pageIndex, scrollToPageEvent = System.nanoTime() to pageIndex) }
+    }
 
     // Inline formatting actions
     fun toggleBold() = toggleSpan({ it.bold }) { s, v -> s.copy(bold = v) }
@@ -2172,6 +2191,220 @@ class EditorViewModel(
     }
     fun printCurrentDocument(activityContext: android.content.Context) {
         PdfExportEngine.printDocument(activityContext, _uiState.value.document)
+    }
+
+    // ---- Pro Editing, Safety, Review, Mail Merge & Gallery Batch ----
+    fun restoreAutoRecoverDraft() {
+        val draft = _uiState.value.autoRecoverDraft ?: return
+        val firstP = draft.blocks.firstOrNull { it is DocBlock.Paragraph } as? DocBlock.Paragraph
+        _uiState.update {
+            it.copy(
+                document = draft,
+                activeBlockId = firstP?.id,
+                activeParagraph = firstP,
+                autoRecoverDraft = null,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) { AutoRecoverStore.clearDraft(getApplication(), draft.id) }
+        emitStatus("Recovered unsaved draft")
+    }
+
+    fun discardAutoRecoverDraft() {
+        _uiState.update { it.copy(autoRecoverDraft = null) }
+        viewModelScope.launch(Dispatchers.IO) { AutoRecoverStore.clearDraft(getApplication(), documentId) }
+    }
+
+    fun setMarkedAsFinal(final: Boolean) {
+        updateDocument(forceUndo = true) { it.copy(markedAsFinal = final) }
+        emitStatus(if (final) "Marked as Final (read-only)" else "Editing unlocked")
+    }
+
+    fun toggleFormattingMarks(show: Boolean? = null) {
+        updateDocument(recordUndo = false) { doc ->
+            val next = show ?: !doc.pageSetup.showFormattingMarks
+            doc.copy(pageSetup = doc.pageSetup.copy(showFormattingMarks = next))
+        }
+    }
+
+    fun updateActiveParagraphProps(transform: DocBlock.Paragraph.() -> DocBlock.Paragraph) {
+        updateParagraph { it.transform() }
+    }
+
+    fun toggleDoubleStrike() {
+        toggleSpan({ it.doubleStrike }) { st, v -> st.copy(doubleStrike = v) }
+    }
+
+    fun toggleActiveCase() {
+        val p = activeParagraphOrFirst() ?: return
+        val sel = _uiState.value.activeSelection
+        val a = sel.min.coerceIn(0, p.text.length)
+        val b = sel.max.coerceIn(a, p.text.length)
+        val flip: (String) -> String = { s ->
+            buildString(s.length) {
+                s.forEach { ch ->
+                    append(if (ch.isUpperCase()) ch.lowercaseChar() else if (ch.isLowerCase()) ch.uppercaseChar() else ch)
+                }
+            }
+        }
+        val newText = if (b > a) p.text.replaceRange(a, b, flip(p.text.substring(a, b))) else flip(p.text)
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(text = newText) else it })
+        }
+    }
+
+    fun duplicateActiveBlock() {
+        val id = _uiState.value.activeBlockId ?: activeParagraphOrFirst()?.id ?: return
+        duplicateBlock(id)
+        emitStatus("Duplicated")
+    }
+
+    fun pastePlainTextFromClipboard() {
+        val cm = getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
+        val plain = cm?.primaryClip?.getItemAt(0)?.coerceToText(getApplication())?.toString().orEmpty()
+        if (plain.isEmpty()) {
+            emitStatus("Clipboard is empty")
+            return
+        }
+        insertRawText(plain)
+        emitStatus("Pasted plain text")
+    }
+
+    fun sortConsecutiveParagraphs(order: ParagraphSortOrder) {
+        val doc = _uiState.value.document
+        val activeId = _uiState.value.activeBlockId ?: activeParagraphOrFirst()?.id ?: return
+        val idx = doc.blocks.indexOfFirst { it.id == activeId }
+        if (idx < 0 || doc.blocks[idx] !is DocBlock.Paragraph) return
+        var start = idx
+        while (start > 0 && doc.blocks[start - 1] is DocBlock.Paragraph) start--
+        var end = idx
+        while (end + 1 < doc.blocks.size && doc.blocks[end + 1] is DocBlock.Paragraph) end++
+        val slice = doc.blocks.subList(start, end + 1).filterIsInstance<DocBlock.Paragraph>()
+        if (slice.size < 2) {
+            emitStatus("Need 2+ paragraphs to sort")
+            return
+        }
+        val firstNum: (String) -> Double = { s ->
+            Regex("""-?\d+(\.\d+)?""").find(s)?.value?.toDoubleOrNull() ?: Double.MAX_VALUE
+        }
+        val sorted = when (order) {
+            ParagraphSortOrder.AZ -> slice.sortedBy { it.text.lowercase() }
+            ParagraphSortOrder.ZA -> slice.sortedByDescending { it.text.lowercase() }
+            ParagraphSortOrder.NUM_ASC -> slice.sortedBy { firstNum(it.text) }
+            ParagraphSortOrder.NUM_DESC -> slice.sortedByDescending { firstNum(it.text) }
+            ParagraphSortOrder.REVERSE -> slice.reversed()
+        }
+        val newBlocks = doc.blocks.toMutableList()
+        sorted.forEachIndexed { offset, para -> newBlocks[start + offset] = para }
+        updateDocument(forceUndo = true) { it.copy(blocks = newBlocks) }
+        emitStatus("Sorted ${sorted.size} paragraphs")
+    }
+
+    fun inspectAndCleanDocument(
+        clearMetadata: Boolean,
+        clearComments: Boolean,
+        clearBookmarks: Boolean,
+        clearFootnotes: Boolean,
+        clearInk: Boolean,
+        clearNotes: Boolean,
+    ) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(
+                metadata = if (clearMetadata) com.example.data.model.DocumentMetadata() else doc.metadata,
+                comments = if (clearComments) emptyList() else doc.comments,
+                bookmarks = if (clearBookmarks) emptyList() else doc.bookmarks,
+                footnotes = if (clearFootnotes) emptyList() else doc.footnotes,
+                inkStrokes = if (clearInk) emptyList() else doc.inkStrokes,
+                overlays = if (clearNotes) doc.overlays.filterNot { it.kind == OverlayKind.STICKY_NOTE } else doc.overlays,
+            )
+        }
+        emitStatus("Document cleaned")
+    }
+
+    fun combineWithDocument(otherDocId: String, addPageBreak: Boolean) {
+        viewModelScope.launch {
+            val other = repository.loadDocument(otherDocId) ?: return@launch
+            val appended = other.blocks.map { b ->
+                when (b) {
+                    is DocBlock.Paragraph -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Table -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Image -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Divider -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.PageBreak -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Chart -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Diagram -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Equation -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.CodeBlockQr -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.CoverPage -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.TableOfContents -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.ListOfFigures -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.Bibliography -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.SectionBreak -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.WordArt -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.FormField -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.McqGroup -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.IndexBlock -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.CrossRef -> b.copy(id = UUID.randomUUID().toString())
+                }
+            }
+            updateDocument(forceUndo = true) { doc ->
+                val list = doc.blocks.toMutableList()
+                if (addPageBreak) list.add(DocBlock.PageBreak())
+                list.addAll(appended)
+                doc.copy(blocks = list)
+            }
+            emitStatus("Combined with ${other.title}")
+        }
+    }
+
+    fun exportMailMergedPdf(mergedDocs: List<WordDocument>, targetUri: Uri) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                getApplication<Application>().contentResolver.openOutputStream(targetUri)?.use { out ->
+                    PdfExportEngine.exportMergedPdf(getApplication(), mergedDocs, out)
+                } != null
+            }.getOrDefault(false)
+            emitStatus(if (ok) "Exported merged PDF (${mergedDocs.size} records)" else "Mail merge export failed")
+        }
+    }
+
+    fun applyEnvelopeLayout(fromAddr: String, toAddr: String, setup: PageSetup) {
+        val blocks = listOf(
+            DocBlock.Paragraph(text = fromAddr.ifBlank { "Your Name\nStreet Address\nCity, Postal Code" }, defaultFontSizeSp = 10f, spaceAfterDp = 36f),
+            DocBlock.Paragraph(text = toAddr.ifBlank { "Recipient Name\nStreet Address\nCity, Postal Code" }, align = DocAlign.CENTER, defaultFontSizeSp = 13f, spaceBeforeDp = 12f),
+        )
+        updateDocument(forceUndo = true) { it.copy(pageSetup = setup, blocks = blocks) }
+        emitStatus("Envelope layout ready")
+    }
+
+    fun insertLabelGrid(labelText: String, cols: Int, rows: Int) {
+        val grid = List(rows) {
+            List(cols) { TableCellData(text = labelText, align = DocAlign.LEFT) }
+        }
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks + DocBlock.Table(rows = grid, hasHeaderRow = false, stylePreset = TableStylePreset.MINIMAL))
+        }
+        emitStatus("Inserted ${cols}×${rows} label sheet")
+    }
+
+    fun exportPagesToGallery(asJpg: Boolean, onlyPageIndex: Int? = null) {
+        viewModelScope.launch {
+            emitStatus("Saving images to Pictures/WordDoc…")
+            val res = GalleryExportHelper.exportPagesToGallery(
+                context = getApplication(),
+                doc = _uiState.value.document,
+                asJpg = asJpg,
+                onlyPageIndex = onlyPageIndex,
+            )
+            emitStatus(
+                if (res.error != null) res.error
+                else "Saved ${res.savedCount}/${res.totalPages} ${if (asJpg) "JPG" else "PNG"} to Gallery"
+            )
+        }
+    }
+
+    fun selectAllInActiveParagraph() {
+        val p = activeParagraphOrFirst() ?: return
+        _uiState.update { it.copy(activeBlockId = p.id, activeSelection = TextRange(0, p.text.length)) }
     }
 
     fun clearStatusMessage() { _uiState.update { it.copy(statusMessage = null) } }

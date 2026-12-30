@@ -37,6 +37,7 @@ import com.example.data.model.StationeryStyle
 import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
+import com.example.data.model.TextEffectStyle
 import com.example.data.model.TextSpanRange
 import com.example.data.model.WordArtStyle
 import com.example.data.model.WordDocument
@@ -73,6 +74,7 @@ object DocumentSerializer {
         root.put("createdAt", doc.createdAt)
         root.put("updatedAt", doc.updatedAt)
         root.put("trackChanges", doc.trackChangesEnabled)
+        if (doc.markedAsFinal) root.put("final", true)
         root.put("wordGoal", doc.wordGoal)
         if (doc.pinHash != null) root.put("pinHash", doc.pinHash)
         if (doc.sourcePdfFile != null) root.put("sourcePdfFile", doc.sourcePdfFile)
@@ -121,6 +123,7 @@ object DocumentSerializer {
             put("ruler", setup.showRuler)
             put("grid", setup.showGridlines)
             put("lineNums", setup.showLineNumbers)
+            if (setup.showFormattingMarks) put("fmtMarks", true)
             put("snap", setup.snapEnabled)
             if (setup.pageDesignOverrides.isNotEmpty()) {
                 put("pageOverrides", JSONObject().apply {
@@ -216,6 +219,11 @@ object DocumentSerializer {
             if (block.shadingColorArgb != null) put("shade", block.shadingColorArgb)
             put("pbdr", block.borderStyle.name); put("dcap", block.dropCap)
             if (block.locked) put("lock", true)
+            if (block.isRtl) put("rtl", true)
+            if (block.keepWithNext) put("kwn", true)
+            if (block.pageBreakBefore) put("pbb", true)
+            if (block.letterSpacingSp != 0f) put("plsp", block.letterSpacingSp.toDouble())
+            if (block.textEffect != TextEffectStyle.NONE) put("tfx", block.textEffect.name)
             if (block.spans.isNotEmpty()) {
                 put("spans", JSONArray().apply {
                     block.spans.forEach { span ->
@@ -225,6 +233,7 @@ object DocumentSerializer {
                                 put("s", span.start); put("e", span.end)
                                 if (s.bold) put("b", true); if (s.italic) put("i", true)
                                 if (s.underline) put("u", true); if (s.strikethrough) put("st", true)
+                                if (s.doubleStrike) put("dst", true)
                                 if (s.superscript) put("sup", true); if (s.subscript) put("sub", true)
                                 if (s.colorArgb != null) put("c", s.colorArgb)
                                 if (s.highlightArgb != null) put("bg", s.highlightArgb)
@@ -372,6 +381,7 @@ object DocumentSerializer {
             showRuler = so.optBoolean("ruler", false),
             showGridlines = so.optBoolean("grid", false),
             showLineNumbers = so.optBoolean("lineNums", false),
+            showFormattingMarks = so.optBoolean("fmtMarks", false),
             snapEnabled = so.optBoolean("snap", true),
             pageDesignOverrides = buildMap {
                 so.optJSONObject("pageOverrides")?.let { mapObj ->
@@ -492,6 +502,7 @@ object DocumentSerializer {
             sourcePdfFile = if (root.has("sourcePdfFile")) root.optString("sourcePdfFile") else null,
             pdfPageTransforms = pdfTx,
             trackChangesEnabled = root.optBoolean("trackChanges", false),
+            markedAsFinal = root.optBoolean("final", false),
             wordGoal = root.optInt("wordGoal", 0),
             pinHash = if (root.has("pinHash")) root.optString("pinHash") else null,
             metadata = root.optJSONObject("meta")?.let { m ->
@@ -520,6 +531,7 @@ object DocumentSerializer {
                         spans.add(TextSpanRange(start, end, InlineStyle(
                             bold = s.optBoolean("b"), italic = s.optBoolean("i"),
                             underline = s.optBoolean("u"), strikethrough = s.optBoolean("st"),
+                            doubleStrike = s.optBoolean("dst"),
                             superscript = s.optBoolean("sup"), subscript = s.optBoolean("sub"),
                             colorArgb = if (s.has("c")) s.optInt("c") else null,
                             highlightArgb = if (s.has("bg")) s.optInt("bg") else null,
@@ -551,6 +563,11 @@ object DocumentSerializer {
                 borderStyle = enumOrDefault(obj.optString("pbdr"), ParagraphBorderStyle.NONE),
                 dropCap = obj.optBoolean("dcap", false),
                 locked = obj.optBoolean("lock", false),
+                isRtl = obj.optBoolean("rtl", false),
+                keepWithNext = obj.optBoolean("kwn", false),
+                pageBreakBefore = obj.optBoolean("pbb", false),
+                letterSpacingSp = obj.optDouble("plsp", 0.0).toFloat().coerceIn(-1.5f, 8f),
+                textEffect = enumOrDefault(obj.optString("tfx"), TextEffectStyle.NONE),
             )
         }
         "tbl" -> {

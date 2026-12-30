@@ -82,6 +82,8 @@ class HomeViewModel(
                     SortMode.MODIFIED -> list.sortedWith(compareByDescending<DocumentEntity> { it.isPinned }.thenByDescending { it.updatedAt })
                     SortMode.TITLE -> list.sortedBy { it.title.lowercase() }
                     SortMode.WORD_COUNT -> list.sortedByDescending { it.wordCount }
+                    SortMode.SIZE -> list.sortedByDescending { it.fileSizeBytes }
+                    SortMode.PAGES -> list.sortedByDescending { it.pageCount }
                 }
             }
 
