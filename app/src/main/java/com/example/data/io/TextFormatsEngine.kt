@@ -40,6 +40,18 @@ object TextFormatsEngine {
                 is DocBlock.TableOfContents -> appendLine(block.title)
                 is DocBlock.ListOfFigures -> appendLine(block.title)
                 is DocBlock.Bibliography -> appendLine(block.title)
+                is DocBlock.SectionBreak -> appendLine("\n=== ${block.label} ===\n")
+                is DocBlock.WordArt -> appendLine(block.text)
+                is DocBlock.FormField -> appendLine("${block.label}: ${block.value.ifBlank { "_____" }}")
+                is DocBlock.McqGroup -> {
+                    appendLine(block.question)
+                    block.options.forEachIndexed { i, opt ->
+                        val lbl = if (block.bengaliLabels) listOf("ক", "খ", "গ", "ঘ").getOrElse(i) { "${i + 1}" } else "${'A' + i}"
+                        appendLine("  ($lbl) $opt")
+                    }
+                }
+                is DocBlock.IndexBlock -> appendLine(block.title)
+                is DocBlock.CrossRef -> appendLine("${block.prefix} ${block.label}".trim())
             }
         }
     }.trimEnd()
@@ -79,6 +91,19 @@ object TextFormatsEngine {
                 is DocBlock.TableOfContents -> appendLine("## ${block.title}\n")
                 is DocBlock.ListOfFigures -> appendLine("## ${block.title}\n")
                 is DocBlock.Bibliography -> appendLine("## ${block.title} (${block.style.label})\n")
+                is DocBlock.SectionBreak -> appendLine("\n---\n**${block.label}**\n")
+                is DocBlock.WordArt -> appendLine("# ${block.text}\n")
+                is DocBlock.FormField -> appendLine("- **${block.label}:** ${block.value.ifBlank { "_____" }}")
+                is DocBlock.McqGroup -> {
+                    appendLine("**${block.question}**")
+                    block.options.forEachIndexed { i, opt ->
+                        val lbl = if (block.bengaliLabels) listOf("ক", "খ", "গ", "ঘ").getOrElse(i) { "${i + 1}" } else "${'A' + i}"
+                        appendLine("- ($lbl) $opt")
+                    }
+                    appendLine()
+                }
+                is DocBlock.IndexBlock -> appendLine("## ${block.title}\n")
+                is DocBlock.CrossRef -> appendLine("*${block.prefix} ${block.label}*".trim() + "\n")
             }
         }
     }.trimEnd()
@@ -132,6 +157,19 @@ object TextFormatsEngine {
                 is DocBlock.TableOfContents -> appendLine("<h2>${esc(block.title)}</h2>")
                 is DocBlock.ListOfFigures -> appendLine("<h2>${esc(block.title)}</h2>")
                 is DocBlock.Bibliography -> appendLine("<h2>${esc(block.title)} (${block.style.label})</h2>")
+                is DocBlock.SectionBreak -> appendLine("""<div class="pb"><strong>${esc(block.label)}</strong></div>""")
+                is DocBlock.WordArt -> appendLine("""<h1 style="text-align:center;color:#2b579a">${esc(block.text)}</h1>""")
+                is DocBlock.FormField -> appendLine("""<p><strong>${esc(block.label)}:</strong> ${esc(block.value.ifBlank { "__________" })}</p>""")
+                is DocBlock.McqGroup -> {
+                    appendLine("""<p><strong>${esc(block.question)}</strong><br/>""")
+                    block.options.forEachIndexed { i, opt ->
+                        val lbl = if (block.bengaliLabels) listOf("ক", "খ", "গ", "ঘ").getOrElse(i) { "${i + 1}" } else "${'A' + i}"
+                        appendLine("($lbl) ${esc(opt)}<br/>")
+                    }
+                    appendLine("</p>")
+                }
+                is DocBlock.IndexBlock -> appendLine("<h2>${esc(block.title)}</h2>")
+                is DocBlock.CrossRef -> appendLine("""<p><em>${esc(block.prefix)} ${esc(block.label)}</em></p>""")
             }
         }
         appendLine("</body></html>")

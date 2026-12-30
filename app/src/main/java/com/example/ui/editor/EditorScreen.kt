@@ -176,6 +176,10 @@ fun EditorScreen(
     var showCommands by remember { mutableStateOf(false) }
     var showPinLock by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
+    var showInsertStudio by remember { mutableStateOf(false) }
+    var showThemes by remember { mutableStateOf(false) }
+    var showWatermark by remember { mutableStateOf(false) }
+    var showDocProperties by remember { mutableStateOf(false) }
     var cropOverlayTarget by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
     var cropBlockTarget by remember { mutableStateOf<DocBlock.Image?>(null) }
     var designEditPageIndex by remember { mutableStateOf<Int?>(null) }
@@ -412,6 +416,10 @@ fun EditorScreen(
             add(CommandEntry(s.preview, s.tabView) { viewModel.setShowPreviewScreen(true) })
             add(CommandEntry(s.inkMode, s.tabDraw) { viewModel.setToolMode(if (state.toolMode == EditorToolMode.INK) EditorToolMode.TEXT else EditorToolMode.INK) })
             if (isPdfMode) add(CommandEntry(s.pageOrganizer, s.tabView) { viewModel.setShowOrganizerScreen(true) })
+            add(CommandEntry("Insert Studio", s.tabInsert) { showInsertStudio = true })
+            add(CommandEntry("Themes & Styles", s.tabLayout) { showThemes = true })
+            add(CommandEntry("Watermark Gallery", s.tabLayout) { showWatermark = true })
+            add(CommandEntry("Document Properties", s.tabReview) { showDocProperties = true })
             add(CommandEntry(s.table, s.tabInsert) { showTablePicker = true })
             add(CommandEntry(s.picture, s.tabInsert) { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
             add(CommandEntry(s.drawPad, s.tabInsert) { showDrawing = true })
@@ -635,11 +643,21 @@ fun EditorScreen(
                         },
                 ) {
                     itemsIndexed(transforms) { pageIdx, tx ->
-                        var pageBmp by remember(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) { mutableStateOf<Bitmap?>(null) }
-                        LaunchedEffect(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) {
-                            if (!tx.isBlank) pageBmp = PdfStudioEngine.renderPdfPageBitmap(sourcePdfFile, tx.sourcePageIndex, 1080, tx.rotationDeg)
+                        val initCached = remember(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) {
+                            if (tx.isBlank) null else PdfStudioEngine.getCachedPdfPageBitmap(sourcePdfFile, tx.sourcePageIndex, 1080, tx.rotationDeg)
                         }
-                        val aspect = pageBmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.707f
+                        var pageBmp by remember(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) { mutableStateOf<Bitmap?>(initCached) }
+                        var knownAspect by remember(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) { mutableStateOf(0.707f) }
+                        LaunchedEffect(sourcePdfFile, tx.sourcePageIndex, tx.rotationDeg, tx.isBlank) {
+                            if (!tx.isBlank) {
+                                val rawRatio = PdfStudioEngine.getPageAspectRatio(sourcePdfFile, tx.sourcePageIndex)
+                                knownAspect = if (tx.rotationDeg % 180 != 0) (1f / rawRatio.coerceAtLeast(0.2f)) else rawRatio
+                                if (pageBmp == null) {
+                                    pageBmp = PdfStudioEngine.renderPdfPageBitmap(sourcePdfFile, tx.sourcePageIndex, 1080, tx.rotationDeg)
+                                }
+                            }
+                        }
+                        val aspect = pageBmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: knownAspect
                         Surface(
                             color = Color.White,
                             shape = RoundedCornerShape(6.dp),
@@ -807,13 +825,14 @@ fun EditorScreen(
                                                     modifier = Modifier.matchParentSize(),
                                                 )
 
-                                                // Rotated Watermark matching PDF Export
+                                                // Rotated Watermark matching PDF Export (custom color + scale)
                                                 if (pSetup.watermarkText.isNotBlank()) {
-                                                    val wmColor = pInk.copy(alpha = pSetup.watermarkOpacity.coerceIn(0.03f, 0.3f))
+                                                    val wmBase = if (pIsDark && pSetup.watermarkColorArgb == 0xFF2B579A.toInt()) Color.White else Color(pSetup.watermarkColorArgb)
+                                                    val wmColor = wmBase.copy(alpha = pSetup.watermarkOpacity.coerceIn(0.03f, 0.55f))
                                                     Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
                                                         Text(
                                                             text = pSetup.watermarkText.uppercase(),
-                                                            fontSize = (36f * ptScale).coerceIn(14f, 68f).sp,
+                                                            fontSize = (36f * ptScale * pSetup.watermarkScale.coerceIn(0.5f, 2f)).coerceIn(12f, 96f).sp,
                                                             fontWeight = FontWeight.Bold,
                                                             color = wmColor,
                                                             letterSpacing = 4.sp,
@@ -822,15 +841,19 @@ fun EditorScreen(
                                                     }
                                                 }
 
-                                                // Proportional-Margin Fixed-Height Content Column
+                                                // Proportional-Margin Fixed-Height Content Column (supports Mirror Margins & Odd/Even Headers)
+                                                val pLeftDp = (pSetup.effLeftPtForPage(pIdx) * ptScale).dp
+                                                val pRightDp = (pSetup.effRightPtForPage(pIdx) * ptScale).dp
+                                                val pHdrText = pSetup.headerForPage(pIdx)
+                                                val pFtrText = pSetup.footerForPage(pIdx)
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .padding(start = mLeftDp, end = mRightDp, top = mTopDp, bottom = mBottomDp),
+                                                        .padding(start = pLeftDp, end = pRightDp, top = mTopDp, bottom = mBottomDp),
                                                 ) {
-                                                    if (!hideHf && pSetup.headerText.isNotBlank()) {
+                                                    if (!hideHf && pHdrText.isNotBlank()) {
                                                         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                                            Text(pSetup.headerText, fontSize = (9.5f * ptScale).coerceIn(7f, 16f).sp, color = pMuted.copy(alpha = 0.8f))
+                                                            Text(pHdrText, fontSize = (9.5f * ptScale).coerceIn(7f, 16f).sp, color = pMuted.copy(alpha = 0.8f))
                                                             Spacer(Modifier.height(3.dp))
                                                             HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
                                                         }
@@ -931,6 +954,9 @@ fun EditorScreen(
                                                                                 onMoveUp = { viewModel.moveBlockUp(block.id) },
                                                                                 onMoveDown = { viewModel.moveBlockDown(block.id) },
                                                                                 onDelete = { viewModel.deleteBlock(block.id) },
+                                                                                onCycleBorderStyle = { viewModel.cycleTableBorderStyle(block.id) },
+                                                                                onSetCellAlign = { r, c, al -> viewModel.setTableCellAlign(block.id, r, c, al) },
+                                                                                onCycleCellTint = { r, c -> viewModel.cycleTableCellTint(block.id, r, c) },
                                                                             )
                                                                             is DocBlock.Image -> ImageBlockItem(
                                                                                 block = block, isActive = isAct, mutedInkColor = pMuted, onSelect = selectBlk,
@@ -943,6 +969,9 @@ fun EditorScreen(
                                                                                 onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
                                                                                 onDelete = { viewModel.deleteBlock(block.id) },
                                                                                 onCrop = { cropBlockTarget = block },
+                                                                                figureNumber = state.document.blocks.take(idx + 1).count { it is DocBlock.Image }.coerceAtLeast(1),
+                                                                                onFrameStyleChange = { fs -> viewModel.setImageFrameStyle(block.id, fs) },
+                                                                                onToggleAutoFigure = { viewModel.toggleImageAutoFigure(block.id) },
                                                                             )
                                                                             is DocBlock.Divider -> DividerBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                             is DocBlock.PageBreak -> PageBreakBlockItem(isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -954,6 +983,12 @@ fun EditorScreen(
                                                                             is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                             is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                             is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, pInk, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.SectionBreak -> SectionBreakBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.WordArt -> WordArtBlockItem(block, isAct, ptScale.coerceIn(0.6f, 1.5f), selectBlk, { t -> viewModel.updateWordArtText(block.id, t) }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.FormField -> FormFieldBlockItem(block, isAct, pInk, pMuted, selectBlk, { v -> viewModel.updateFormFieldValue(block.id, v) }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.McqGroup -> McqGroupBlockItem(block, isAct, pInk, pMuted, ptScale.coerceIn(0.6f, 1.5f), selectBlk, { q -> viewModel.updateMcqQuestion(block.id, q) }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.IndexBlock -> IndexBlockItem(block, state.document.blocks, isAct, pInk, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.CrossRef -> CrossRefBlockItem(block, isAct, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                         }
                                                                     }
                                                                 }
@@ -976,7 +1011,7 @@ fun EditorScreen(
                                                         }
                                                     }
 
-                                                    if (!hideHf && (pSetup.footerText.isNotBlank() || pSetup.showPageNumbers)) {
+                                                    if (!hideHf && (pFtrText.isNotBlank() || pSetup.showPageNumbers)) {
                                                         val pgLabel = when (pSetup.pageNumberFormat) {
                                                             PageNumberFormat.SIMPLE -> "$pNum"
                                                             PageNumberFormat.PAGE_OF_N -> "$pNum / $totalPagesCount"
@@ -986,7 +1021,7 @@ fun EditorScreen(
                                                             HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
                                                             Spacer(Modifier.height(3.dp))
                                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                                Text(pSetup.footerText, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = pMuted.copy(alpha = 0.8f))
+                                                                Text(pFtrText, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = pMuted.copy(alpha = 0.8f))
                                                                 if (pSetup.showPageNumbers) Text(pgLabel, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = pMuted.copy(alpha = 0.8f))
                                                             }
                                                         }
@@ -1071,6 +1106,9 @@ fun EditorScreen(
                                         onMoveUp = { viewModel.moveBlockUp(block.id) },
                                         onMoveDown = { viewModel.moveBlockDown(block.id) },
                                         onDelete = { viewModel.deleteBlock(block.id) },
+                                        onCycleBorderStyle = { viewModel.cycleTableBorderStyle(block.id) },
+                                        onSetCellAlign = { r, c, al -> viewModel.setTableCellAlign(block.id, r, c, al) },
+                                        onCycleCellTint = { r, c -> viewModel.cycleTableCellTint(block.id, r, c) },
                                     )
                                     is DocBlock.Image -> ImageBlockItem(
                                         block = block, isActive = isAct, mutedInkColor = mutedInk, onSelect = selectBlk,
@@ -1083,6 +1121,9 @@ fun EditorScreen(
                                         onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
                                         onDelete = { viewModel.deleteBlock(block.id) },
                                         onCrop = { cropBlockTarget = block },
+                                        figureNumber = state.document.blocks.take(idx + 1).count { it is DocBlock.Image }.coerceAtLeast(1),
+                                        onFrameStyleChange = { fs -> viewModel.setImageFrameStyle(block.id, fs) },
+                                        onToggleAutoFigure = { viewModel.toggleImageAutoFigure(block.id) },
                                     )
                                     is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -1094,6 +1135,12 @@ fun EditorScreen(
                                     is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.SectionBreak -> SectionBreakBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.WordArt -> WordArtBlockItem(block, isAct, state.zoomPercent, selectBlk, { t -> viewModel.updateWordArtText(block.id, t) }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.FormField -> FormFieldBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { v -> viewModel.updateFormFieldValue(block.id, v) }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.McqGroup -> McqGroupBlockItem(block, isAct, inkColor, mutedInk, state.zoomPercent, selectBlk, { q -> viewModel.updateMcqQuestion(block.id, q) }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.IndexBlock -> IndexBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.CrossRef -> CrossRefBlockItem(block, isAct, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                 }
                             }
                         }
@@ -1216,6 +1263,10 @@ fun EditorScreen(
                         onOpenOutline = { showOutline = true },
                         onOpenLayers = { showLayers = true },
                         onStartDictation = ::startDictation,
+                        onOpenInsertStudio = { showInsertStudio = true },
+                        onOpenThemes = { showThemes = true },
+                        onOpenWatermark = { showWatermark = true },
+                        onOpenDocProperties = { showDocProperties = true },
                     )
                 } else {
                     Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
@@ -1315,7 +1366,60 @@ fun EditorScreen(
     if (showClipboard) ClipboardHistoryDialog(state.clipboardHistory, viewModel::insertRawText, viewModel::clearClipboardHistory) { showClipboard = false }
     if (showLink) LinkDialog({ showLink = false }, viewModel::setLink)
     if (showSymbols) SymbolsDialog({ showSymbols = false }, viewModel::insertSymbol)
-    if (showHeaderFooter) HeaderFooterDialog(setup, { showHeaderFooter = false }) { h, f, w, n -> viewModel.updatePageSetup { it.copy(headerText = h, footerText = f, watermarkText = w, showPageNumbers = n) } }
+    if (showHeaderFooter) EnhancedHeaderFooterDialog(
+        pageSetup = setup,
+        docTitle = state.document.title,
+        authorName = state.document.metadata.author,
+        onDismiss = { showHeaderFooter = false },
+    ) { h, f, w, n, diffOddEven, evenH, evenF, mirror ->
+        viewModel.updatePageSetup {
+            it.copy(
+                headerText = h,
+                footerText = f,
+                watermarkText = w,
+                showPageNumbers = n,
+                differentOddEvenHeaders = diffOddEven,
+                evenHeaderText = evenH,
+                evenFooterText = evenF,
+                mirrorMargins = mirror,
+            )
+        }
+    }
+    if (showInsertStudio) WordInsertStudioDialog(
+        docBlocks = state.document.blocks,
+        onAddBlankPage = { viewModel.addBlankPageAfter(clampedActivePageIdx, pageSlices) },
+        onInsertPageBreak = viewModel::insertPageBreak,
+        onInsertSectionBreak = viewModel::insertSectionBreak,
+        onInsertWordArtInline = viewModel::insertWordArtInline,
+        onInsertWordArtOverlay = viewModel::insertWordArtOverlay,
+        onInsertCalloutCard = viewModel::insertCalloutCard,
+        onInsertStickerOverlay = viewModel::insertStickerOverlay,
+        onInsertReadyBlock = viewModel::insertReadyBlock,
+        onInsertFormField = viewModel::insertFormField,
+        onInsertMcq = viewModel::insertMcq,
+        onInsertCrossRef = viewModel::insertCrossRef,
+        onInsertIndexBlock = viewModel::insertIndexBlock,
+        onInsertAutoField = viewModel::insertAutoField,
+        onDismiss = { showInsertStudio = false },
+    )
+    if (showThemes) DocumentThemesDialog(
+        activeThemeId = setup.themeId,
+        onApplyTheme = viewModel::applyDocumentTheme,
+        onDismiss = { showThemes = false },
+    )
+    if (showWatermark) WatermarkGalleryDialog(
+        pageSetup = setup,
+        onApply = viewModel::updateWatermark,
+        onDismiss = { showWatermark = false },
+    )
+    if (showDocProperties) DocumentPropertiesDialog(
+        title = state.document.title,
+        metadata = state.document.metadata,
+        wordCount = state.stats.words,
+        pageCount = unifiedTotalPages,
+        onSave = viewModel::updateDocumentMetadata,
+        onDismiss = { showDocProperties = false },
+    )
     if (showCustomLayout) CustomMarginsBorderDialog(setup, { next -> viewModel.updatePageSetup { next } }) { showCustomLayout = false }
     if (showStats) StatsReviewDialog(state.stats, state.document.wordGoal, state.proofIssues, viewModel::setWordGoal, viewModel::jumpToBlock) { showStats = false }
     if (showComments) CommentsDialog(state.document.comments, viewModel::addComment, viewModel::toggleCommentResolved, viewModel::deleteComment, viewModel::jumpToBlock) { showComments = false }

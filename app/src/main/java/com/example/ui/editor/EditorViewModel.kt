@@ -754,6 +754,12 @@ class EditorViewModel(
                     is DocBlock.TableOfContents -> b.copy(id = UUID.randomUUID().toString())
                     is DocBlock.ListOfFigures -> b.copy(id = UUID.randomUUID().toString())
                     is DocBlock.Bibliography -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.SectionBreak -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.WordArt -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.FormField -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.McqGroup -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.IndexBlock -> b.copy(id = UUID.randomUUID().toString())
+                    is DocBlock.CrossRef -> b.copy(id = UUID.randomUUID().toString())
                 }
                 val list = doc.blocks.toMutableList()
                 list.add(idx + 1, copy)
@@ -1270,6 +1276,12 @@ class EditorViewModel(
         is DocBlock.TableOfContents -> b.copy(id = UUID.randomUUID().toString())
         is DocBlock.ListOfFigures -> b.copy(id = UUID.randomUUID().toString())
         is DocBlock.Bibliography -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.SectionBreak -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.WordArt -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.FormField -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.McqGroup -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.IndexBlock -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.CrossRef -> b.copy(id = UUID.randomUUID().toString())
     }
 
     fun convertImageBlockToOverlay(blockId: String) {
@@ -1561,6 +1573,253 @@ class EditorViewModel(
         }
     }
 
+    fun cycleTableBorderStyle(blockId: String) = updateTable(blockId) { b ->
+        val all = com.example.data.model.TableBorderStyle.entries
+        b.copy(borderStyle = all[(all.indexOf(b.borderStyle) + 1) % all.size])
+    }
+    fun setTableCellAlign(blockId: String, rowIdx: Int, colIdx: Int, align: DocAlign) = updateTable(blockId) { b ->
+        b.copy(rows = b.rows.mapIndexed { r, row ->
+            if (r == rowIdx) row.mapIndexed { c, cell -> if (c == colIdx) cell.copy(align = align) else cell } else row
+        })
+    }
+    fun cycleTableCellTint(blockId: String, rowIdx: Int, colIdx: Int) {
+        val tints = listOf<Int?>(null, 0xFFEFF6FF.toInt(), 0xFFECFDF5.toInt(), 0xFFFEF9C3.toInt(), 0xFFFEE2E2.toInt(), 0xFFF3E8FF.toInt())
+        updateTable(blockId) { b ->
+            b.copy(rows = b.rows.mapIndexed { r, row ->
+                if (r == rowIdx) row.mapIndexed { c, cell ->
+                    if (c == colIdx) {
+                        val next = tints[(tints.indexOf(cell.bgColorArgb) + 1) % tints.size]
+                        cell.copy(bgColorArgb = next)
+                    } else cell
+                } else row
+            })
+        }
+    }
+
+    // Word Insert Studio, Themes, Watermark & Metadata Parity Actions
+    fun insertSectionBreak(label: String, orientationOverride: com.example.data.model.PageOrientation?, columnsOverride: Int?) =
+        insertBlockAfterActive(DocBlock.SectionBreak(label = label, orientationOverride = orientationOverride, columnsOverride = columnsOverride))
+
+    fun insertWordArtInline(text: String, style: com.example.data.model.WordArtStyle) =
+        insertBlockAfterActive(DocBlock.WordArt(text = text.ifBlank { "WordArt" }, style = style, fontFamily = _uiState.value.document.pageSetup.let { activeParagraphOrFirst()?.defaultFontFamily ?: "Inter" }))
+
+    fun insertWordArtOverlay(text: String, style: com.example.data.model.WordArtStyle) {
+        val (c1, c2) = when (style) {
+            com.example.data.model.WordArtStyle.GRADIENT_BLUE -> 0xFF1E3A8A.toInt() to 0xFF0EA5E9.toInt()
+            com.example.data.model.WordArtStyle.SUNSET -> 0xFFDC2626.toInt() to 0xFFF97316.toInt()
+            com.example.data.model.WordArtStyle.EMERALD -> 0xFF065F46.toInt() to 0xFF10B981.toInt()
+            com.example.data.model.WordArtStyle.SHADOW_DARK -> 0xFF0F172A.toInt() to 0xFF334155.toInt()
+            com.example.data.model.WordArtStyle.RIBBON -> 0xFF6B21A8.toInt() to 0xFFEC4899.toInt()
+            com.example.data.model.WordArtStyle.OUTLINE -> 0xFF2B579A.toInt() to 0xFFFFFFFF.toInt()
+        }
+        addOverlay(
+            kind = OverlayKind.WORDART,
+            text = text.ifBlank { "WordArt" },
+            strokeArgb = c1,
+            fillArgb = c2,
+        )
+    }
+
+    fun updateWordArtText(blockId: String, text: String) {
+        updateDocument(recordUndo = true, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b -> if (b.id == blockId && b is DocBlock.WordArt) b.copy(text = text) else b })
+        }
+    }
+
+    fun insertCalloutCard(style: com.example.data.model.CalloutCardStyle, text: String) {
+        insertBlockAfterActive(
+            DocBlock.Paragraph(
+                text = "${style.iconGlyph} ${style.label.uppercase()}: ${text.ifBlank { "Important note..." }}",
+                kind = ParagraphKind.CALLOUT,
+                shadingColorArgb = style.bgArgb,
+                defaultFontSizeSp = 13f,
+            )
+        )
+    }
+
+    fun insertStickerOverlay(text: String, strokeArgb: Int, fillArgb: Int, textColorArgb: Int) {
+        addOverlay(
+            kind = OverlayKind.STICKER,
+            text = text,
+            strokeArgb = strokeArgb,
+            fillArgb = fillArgb,
+        )
+        val selId = _uiState.value.selectedOverlayId
+        if (selId != null) {
+            updateDocument(recordUndo = false) { doc ->
+                doc.copy(overlays = doc.overlays.map { if (it.id == selId) it.copy(textColorArgb = textColorArgb, wFrac = 0.28f, hFrac = 0.065f) else it })
+            }
+        }
+    }
+
+    fun insertReadyBlock(key: String) {
+        val blocks: List<DocBlock> = when (key) {
+            "invoice" -> listOf(
+                DocBlock.WordArt(text = "INVOICE", style = com.example.data.model.WordArtStyle.GRADIENT_BLUE),
+                DocBlock.Paragraph(text = "Invoice #: INV-2026-001   |   Date: ${SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())}", defaultFontSizeSp = 11.5f),
+                DocBlock.Table(
+                    rows = listOf(
+                        listOf(TableCellData("Item", bold = true), TableCellData("Qty", bold = true), TableCellData("Rate", bold = true), TableCellData("Amount", bold = true)),
+                        listOf(TableCellData("Design / Service"), TableCellData("1"), TableCellData("500"), TableCellData("500")),
+                        listOf(TableCellData("Delivery"), TableCellData("1"), TableCellData("100"), TableCellData("100")),
+                        listOf(TableCellData("Total", bold = true), TableCellData(""), TableCellData(""), TableCellData("=SUM(D2:D3)", bold = true)),
+                    ),
+                    stylePreset = TableStylePreset.BLUE_HEADER,
+                ),
+            )
+            "letterhead" -> listOf(
+                DocBlock.Paragraph(text = "ORGANIZATION / COMPANY NAME", kind = ParagraphKind.HEADING_1, align = DocAlign.CENTER, defaultFontSizeSp = 18f),
+                DocBlock.Paragraph(text = "Address Line • Phone: +880 1XXX-XXXXXX • email@example.com", align = DocAlign.CENTER, defaultFontSizeSp = 10f),
+                DocBlock.Divider(style = DividerStyle.THICK),
+                DocBlock.Paragraph(text = "Date: ${SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(Date())}\nTo,\nRecipient Name", defaultFontSizeSp = 12f),
+            )
+            "resume" -> listOf(
+                DocBlock.Paragraph(text = "YOUR FULL NAME", kind = ParagraphKind.TITLE, defaultFontSizeSp = 22f),
+                DocBlock.Paragraph(text = "Phone • Email • LinkedIn • Location", defaultFontSizeSp = 10.5f),
+                DocBlock.Divider(),
+                DocBlock.Paragraph(text = "EDUCATION", kind = ParagraphKind.HEADING_2, defaultFontSizeSp = 13f),
+                DocBlock.Paragraph(text = "Degree Name — University / Institute (Year)", defaultFontSizeSp = 11.5f),
+                DocBlock.Paragraph(text = "SKILLS & EXPERIENCE", kind = ParagraphKind.HEADING_2, defaultFontSizeSp = 13f),
+                DocBlock.Paragraph(text = "Role Title — Organization (2024–Present)", listType = ListType.BULLET, defaultFontSizeSp = 11.5f),
+            )
+            "notice" -> listOf(
+                DocBlock.WordArt(text = "OFFICIAL NOTICE", style = com.example.data.model.WordArtStyle.SHADOW_DARK),
+                DocBlock.Paragraph(text = "Ref: N/2026/01   •   Date: ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date())}", defaultFontSizeSp = 11f),
+                DocBlock.Paragraph(text = "Subject: Important Announcement", kind = ParagraphKind.HEADING_3, defaultFontSizeSp = 13f),
+                DocBlock.Paragraph(text = "All concerned members are hereby informed that...", defaultFontSizeSp = 12f),
+            )
+            "agenda" -> listOf(
+                DocBlock.Paragraph(text = "MEETING AGENDA", kind = ParagraphKind.HEADING_1, defaultFontSizeSp = 16f),
+                DocBlock.Table(
+                    rows = listOf(
+                        listOf(TableCellData("Time", bold = true), TableCellData("Topic", bold = true), TableCellData("Speaker", bold = true)),
+                        listOf(TableCellData("10:00 AM"), TableCellData("Welcome & Updates"), TableCellData("Host")),
+                        listOf(TableCellData("10:20 AM"), TableCellData("Main Discussion"), TableCellData("Team")),
+                        listOf(TableCellData("11:00 AM"), TableCellData("Action Items & Close"), TableCellData("All")),
+                    ),
+                    stylePreset = TableStylePreset.STRIPED,
+                ),
+            )
+            "calendar" -> listOf(
+                DocBlock.Paragraph(text = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date()), kind = ParagraphKind.HEADING_2, align = DocAlign.CENTER, defaultFontSizeSp = 15f),
+                DocBlock.Table(
+                    rows = listOf(
+                        listOf(TableCellData("Sun", bold = true), TableCellData("Mon", bold = true), TableCellData("Tue", bold = true), TableCellData("Wed", bold = true), TableCellData("Thu", bold = true), TableCellData("Fri", bold = true), TableCellData("Sat", bold = true)),
+                        listOf(TableCellData("1"), TableCellData("2"), TableCellData("3"), TableCellData("4"), TableCellData("5"), TableCellData("6"), TableCellData("7")),
+                        listOf(TableCellData("8"), TableCellData("9"), TableCellData("10"), TableCellData("11"), TableCellData("12"), TableCellData("13"), TableCellData("14")),
+                        listOf(TableCellData("15"), TableCellData("16"), TableCellData("17"), TableCellData("18"), TableCellData("19"), TableCellData("20"), TableCellData("21")),
+                    ),
+                    stylePreset = TableStylePreset.CLASSIC,
+                ),
+            )
+            "kanban" -> listOf(
+                DocBlock.Paragraph(text = "PROJECT BOARD", kind = ParagraphKind.HEADING_2, defaultFontSizeSp = 14f),
+                DocBlock.Table(
+                    rows = listOf(
+                        listOf(TableCellData("To Do", bold = true), TableCellData("In Progress", bold = true), TableCellData("Done", bold = true)),
+                        listOf(TableCellData("• Task A"), TableCellData("• Task B"), TableCellData("• Task C")),
+                        listOf(TableCellData("• Task D"), TableCellData(""), TableCellData("")),
+                    ),
+                    stylePreset = TableStylePreset.DARK_SLATE,
+                ),
+            )
+            else -> listOf(
+                DocBlock.Paragraph(text = "EXAMINATION QUESTION PAPER", kind = ParagraphKind.HEADING_1, align = DocAlign.CENTER, defaultFontSizeSp = 16f),
+                DocBlock.Paragraph(text = "Time: 2 Hours   |   Full Marks: 50   |   Subject: _________", align = DocAlign.CENTER, defaultFontSizeSp = 11.5f),
+                DocBlock.Divider(style = DividerStyle.THICK),
+            )
+        }
+        val activeId = _uiState.value.activeBlockId
+        updateDocument(forceUndo = true) { doc ->
+            val list = doc.blocks.toMutableList()
+            val idx = list.indexOfFirst { it.id == activeId }.let { if (it == -1) list.lastIndex else it }
+            list.addAll(idx + 1, blocks)
+            list.add(idx + 1 + blocks.size, DocBlock.Paragraph())
+            doc.copy(blocks = list)
+        }
+        _uiState.update { it.copy(ribbonExpanded = false, selectedOverlayId = null) }
+        emitStatus("Inserted block")
+    }
+
+    fun insertFormField(label: String, fieldType: String, options: List<String>) =
+        insertBlockAfterActive(DocBlock.FormField(label = label, fieldType = fieldType, options = options))
+
+    fun updateFormFieldValue(blockId: String, value: String) {
+        updateDocument(recordUndo = true, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b -> if (b.id == blockId && b is DocBlock.FormField) b.copy(value = value) else b })
+        }
+    }
+
+    fun insertMcq(question: String, options: List<String>, bengaliLabels: Boolean, twoColumns: Boolean, answerIdx: Int?) =
+        insertBlockAfterActive(DocBlock.McqGroup(question = question, options = options, bengaliLabels = bengaliLabels, twoColumns = twoColumns, answerIndex = answerIdx))
+
+    fun updateMcqQuestion(blockId: String, question: String) {
+        updateDocument(recordUndo = true, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b -> if (b.id == blockId && b is DocBlock.McqGroup) b.copy(question = question) else b })
+        }
+    }
+
+    fun insertIndexBlock() = insertBlockAfterActive(DocBlock.IndexBlock())
+    fun insertCrossRef(targetBlockId: String, label: String, prefix: String) =
+        insertBlockAfterActive(DocBlock.CrossRef(targetBlockId = targetBlockId, label = label, prefix = prefix))
+
+    fun insertAutoField(token: String) {
+        val doc = _uiState.value.document
+        val resolved = when (token) {
+            "{Date}" -> SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(Date())
+            "{Time}" -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+            "{Title}" -> doc.title
+            "{Author}" -> doc.metadata.author.ifBlank { "Author" }
+            "{Page}" -> "${_uiState.value.activePdfPageIndex + 1}"
+            "{TotalPages}" -> "${_uiState.value.stats.estimatedPages.coerceAtLeast(1)}"
+            else -> token
+        }
+        insertTextAtCursor(resolved)
+    }
+
+    fun applyDocumentTheme(preset: DocThemePreset) {
+        updateDocument(forceUndo = true) { doc ->
+            val updatedBlocks = doc.blocks.map { b ->
+                when (b) {
+                    is DocBlock.Paragraph -> {
+                        val isH = b.kind in setOf(ParagraphKind.TITLE, ParagraphKind.HEADING_1, ParagraphKind.HEADING_2, ParagraphKind.HEADING_3)
+                        b.copy(defaultFontFamily = if (isH) preset.headingFont else preset.bodyFont)
+                    }
+                    is DocBlock.Table -> b.copy(stylePreset = preset.tableStyle)
+                    else -> b
+                }
+            }
+            doc.copy(
+                blocks = updatedBlocks,
+                pageSetup = doc.pageSetup.copy(
+                    themeId = preset.id,
+                    pageColorArgb = preset.paperColorArgb,
+                    pageBorderStyle = preset.borderStyle,
+                    pageBorderColorArgb = preset.accentArgb,
+                ),
+            )
+        }
+        emitStatus("Theme: ${preset.name}")
+    }
+
+    fun updateDocumentMetadata(newTitle: String, metadata: com.example.data.model.DocumentMetadata) {
+        updateDocument(forceUndo = true) { it.copy(title = newTitle, metadata = metadata) }
+        emitStatus("Properties saved")
+    }
+
+    fun updateWatermark(text: String, opacity: Float, angle: Float, colorArgb: Int, scale: Float) {
+        updatePageSetup {
+            it.copy(
+                watermarkText = text,
+                watermarkOpacity = opacity,
+                watermarkAngleDeg = angle,
+                watermarkColorArgb = colorArgb,
+                watermarkScale = scale,
+            )
+        }
+        emitStatus("Watermark updated")
+    }
+
     // Image actions & scan filters
     fun updateImageWidth(blockId: String, fraction: Float) = updateImage(blockId, false) { it.copy(widthFraction = fraction.coerceIn(0.25f, 1.0f)) }
     fun updateImageCaption(blockId: String, caption: String) = updateImage(blockId, false) { it.copy(caption = caption) }
@@ -1568,6 +1827,8 @@ class EditorViewModel(
     fun updateImageFilter(blockId: String, filter: ImageFilterMode) = updateImage(blockId, true) { it.copy(filterMode = filter) }
     fun rotateImage90(blockId: String) = updateImage(blockId, true) { it.copy(rotationDeg = (it.rotationDeg + 90) % 360) }
     fun toggleImageBorder(blockId: String) = updateImage(blockId, true) { it.copy(hasBorder = !it.hasBorder) }
+    fun setImageFrameStyle(blockId: String, frameStyle: com.example.data.model.ImageFrameStyle) = updateImage(blockId, true) { it.copy(frameStyle = frameStyle) }
+    fun toggleImageAutoFigure(blockId: String) = updateImage(blockId, true) { it.copy(autoFigureNumber = !it.autoFigureNumber) }
 
     private fun updateImage(blockId: String, recordUndo: Boolean, transform: (DocBlock.Image) -> DocBlock.Image) {
         updateDocument(recordUndo = recordUndo, forceUndo = recordUndo) { doc ->

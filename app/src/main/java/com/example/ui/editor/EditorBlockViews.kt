@@ -91,10 +91,12 @@ import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.FindMatch
 import com.example.data.model.ImageFilterMode
+import com.example.data.model.ImageFrameStyle
 import com.example.data.model.ListType
 import com.example.data.model.NumberingStyle
 import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
+import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableStylePreset
 import com.example.data.util.ImageHelper
 import com.example.data.util.ScanFilterHelper
@@ -625,6 +627,9 @@ fun TableBlockItem(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
+    onCycleBorderStyle: () -> Unit = {},
+    onSetCellAlign: (row: Int, col: Int, align: DocAlign) -> Unit = { _, _, _ -> },
+    onCycleCellTint: (row: Int, col: Int) -> Unit = { _, _ -> },
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val borderColor = MaterialTheme.colorScheme.outline
@@ -662,6 +667,17 @@ fun TableBlockItem(
                     Icon(Icons.Outlined.SortByAlpha, "Sort column", modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onCycleStyle) { Icon(Icons.Outlined.Palette, "Style", modifier = Modifier.size(18.dp)) }
+                IconButton(onClick = onCycleBorderStyle) { Icon(Icons.Outlined.BorderOuter, "Border style", modifier = Modifier.size(18.dp)) }
+                focusedCell?.let { (fr, fc) ->
+                    IconButton(onClick = { onSetCellAlign(fr, fc, DocAlign.LEFT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, "Cell left", modifier = Modifier.size(16.dp)) }
+                    IconButton(onClick = { onSetCellAlign(fr, fc, DocAlign.CENTER) }) { Icon(Icons.Outlined.FormatAlignCenter, "Cell center", modifier = Modifier.size(16.dp)) }
+                    IconButton(onClick = { onSetCellAlign(fr, fc, DocAlign.RIGHT) }) { Icon(Icons.AutoMirrored.Outlined.FormatAlignRight, "Cell right", modifier = Modifier.size(16.dp)) }
+                    FilterChip(
+                        selected = false,
+                        onClick = { onCycleCellTint(fr, fc) },
+                        label = { Text("Fill", fontSize = 10.sp) },
+                    )
+                }
                 IconButton(onClick = onMoveUp) { Icon(Icons.Outlined.ArrowUpward, "Move up", modifier = Modifier.size(16.dp)) }
                 IconButton(onClick = onMoveDown) { Icon(Icons.Outlined.ArrowDownward, "Move down", modifier = Modifier.size(16.dp)) }
                 IconButton(onClick = onDelete) {
@@ -692,20 +708,32 @@ fun TableBlockItem(
                 Row(modifier = Modifier.background(rowBg)) {
                     for (cIdx in 0 until colCount) {
                         val cell = row.getOrNull(cIdx) ?: continue
-                        val showVertBorder = block.stylePreset != TableStylePreset.MINIMAL
+                        val showFullBorder = block.stylePreset != TableStylePreset.MINIMAL &&
+                            block.borderStyle == TableBorderStyle.FULL_GRID
+                        val cellBorderColor = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color(0xFF374151) else borderColor.copy(alpha = 0.7f)
+                        val cellBorderWidth = if (block.borderStyle == TableBorderStyle.OUTER_BOX) 1.dp else 0.5.dp
                         val cellBg = cell.bgColorArgb?.let { Color(it) } ?: Color.Transparent
                         val isCellFocused = focusedCell == (rIdx to cIdx)
                         val displayText = if (!isCellFocused && cell.text.trim().startsWith("=")) {
                             TableFormulaEngine.evaluateCell(block, rIdx, cIdx)
                         } else cell.text
+                        val effectiveCellInk = cell.textColorArgb?.let { Color(it) } ?: cellTextColor
+                        val cellAlign = when (cell.align) {
+                            DocAlign.CENTER -> TextAlign.Center
+                            DocAlign.RIGHT -> TextAlign.End
+                            else -> TextAlign.Start
+                        }
 
                         Box(
                             modifier = Modifier
                                 .width(cellWidth)
                                 .background(cellBg)
                                 .let {
-                                    if (showVertBorder) it.border(0.5.dp, borderColor.copy(alpha = 0.7f))
-                                    else it.padding(bottom = 0.5.dp)
+                                    when {
+                                        showFullBorder -> it.border(cellBorderWidth, cellBorderColor)
+                                        block.borderStyle == TableBorderStyle.HORIZONTAL -> it.padding(bottom = 1.dp)
+                                        else -> it.padding(bottom = 0.5.dp)
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                         ) {
@@ -714,10 +742,11 @@ fun TableBlockItem(
                                 onValueChange = { onCellChange(rIdx, cIdx, it) },
                                 textStyle = TextStyle(
                                     fontSize = (12.5f * zoomScale).sp,
-                                    color = if (!isCellFocused && cell.text.trim().startsWith("=")) primary else cellTextColor,
+                                    color = if (!isCellFocused && cell.text.trim().startsWith("=")) primary else effectiveCellInk,
                                     fontWeight = if (cell.bold || isHdr || cell.text.trim().startsWith("=")) FontWeight.SemiBold else FontWeight.Normal,
+                                    textAlign = cellAlign,
                                 ),
-                                cursorBrush = SolidColor(cellTextColor),
+                                cursorBrush = SolidColor(effectiveCellInk),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .onFocusChanged { fs ->
@@ -752,6 +781,9 @@ fun ImageBlockItem(
     onFloatAsOverlay: () -> Unit,
     onDelete: () -> Unit,
     onCrop: () -> Unit = {},
+    figureNumber: Int = 1,
+    onFrameStyleChange: (ImageFrameStyle) -> Unit = {},
+    onToggleAutoFigure: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var rawBitmap by remember(block.fileName) { mutableStateOf<Bitmap?>(null) }
@@ -781,22 +813,50 @@ fun ImageBlockItem(
         horizontalAlignment = align,
     ) {
         val bmp = displayBitmap ?: rawBitmap
+        val displayCaption = buildString {
+            if (block.autoFigureNumber) append("Figure $figureNumber")
+            if (block.autoFigureNumber && block.caption.isNotBlank()) append(": ")
+            append(block.caption)
+        }
         if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = block.caption.ifBlank { "Embedded image" },
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth(block.widthFraction.coerceIn(0.25f, 1.0f))
-                    .clip(RoundedCornerShape(6.dp))
-                    .let {
-                        when {
-                            isActive -> it.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                            block.hasBorder -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                            else -> it
-                        }
-                    },
-            )
+            val frameMod = Modifier
+                .fillMaxWidth(block.widthFraction.coerceIn(0.25f, 1.0f))
+                .let { mod ->
+                    when (block.frameStyle) {
+                        ImageFrameStyle.POLAROID -> mod
+                            .background(Color.White, RoundedCornerShape(4.dp))
+                            .border(0.8.dp, Color(0xFFE2E8F0), RoundedCornerShape(4.dp))
+                            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 18.dp)
+                        ImageFrameStyle.DOUBLE_FRAME -> mod
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                            .padding(3.dp)
+                            .border(0.8.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                        ImageFrameStyle.NEWSPAPER -> mod
+                            .border(2.dp, Color(0xFF1F2937))
+                            .padding(3.dp)
+                        ImageFrameStyle.SHADOW -> mod
+                            .background(Color.Black.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                            .padding(end = 3.dp, bottom = 4.dp)
+                        else -> mod
+                    }
+                }
+            Box(modifier = frameMod) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = block.caption.ifBlank { "Embedded image" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(if (block.frameStyle == ImageFrameStyle.ROUNDED) 14.dp else 4.dp))
+                        .let {
+                            when {
+                                isActive -> it.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                                block.hasBorder && block.frameStyle == ImageFrameStyle.NONE -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                else -> it
+                            }
+                        },
+                )
+            }
         } else {
             Box(
                 modifier = Modifier
@@ -835,6 +895,20 @@ fun ImageBlockItem(
                             )
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        ImageFrameStyle.entries.forEach { fs ->
+                            FilterChip(
+                                selected = block.frameStyle == fs,
+                                onClick = { onFrameStyleChange(fs) },
+                                label = { Text(fs.label, fontSize = 11.sp) },
+                            )
+                        }
+                        FilterChip(
+                            selected = block.autoFigureNumber,
+                            onClick = onToggleAutoFigure,
+                            label = { Text("Fig #", fontSize = 11.sp) },
+                        )
+                    }
                     Slider(value = block.widthFraction, onValueChange = onWidthChange, valueRange = 0.25f..1.0f)
                     BasicTextField(
                         value = block.caption,
@@ -850,9 +924,9 @@ fun ImageBlockItem(
                     )
                 }
             }
-        } else if (block.caption.isNotBlank()) {
+        } else if (displayCaption.isNotBlank()) {
             Text(
-                text = block.caption,
+                text = displayCaption,
                 style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                 color = mutedInkColor,
                 modifier = Modifier.padding(top = 4.dp),

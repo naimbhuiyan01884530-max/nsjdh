@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
@@ -16,6 +18,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.util.LruCache
 import com.example.data.model.DocBlock
 import com.example.data.model.InkStroke
 import com.example.data.model.InkTool
@@ -25,43 +28,144 @@ import com.example.data.model.PdfPageTransform
 import com.example.data.model.WordDocument
 import com.example.data.util.ImageHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
+import java.io.FileInputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.Inflater
 
 object PdfStudioEngine {
 
+    private const val STREAM_BUF_SIZE = 64 * 1024
+
+    // Thread-safe shared PdfRenderer session pool (prevents reopening 40-300 MB PDFs per page!)
+    private data class PdfSession(
+        val key: String,
+        val lastModified: Long,
+        val fd: ParcelFileDescriptor,
+        val renderer: PdfRenderer,
+        val mutex: Mutex = Mutex(),
+    ) {
+        fun closeQuietly() {
+            runCatching { renderer.close() }
+            runCatching { fd.close() }
+        }
+    }
+
+    private val sessionLock = Any()
+    private val sessions = object : LinkedHashMap<String, PdfSession>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PdfSession>?): Boolean {
+            if (size > 3) {
+                eldest?.value?.closeQuietly()
+                return true
+            }
+            return false
+        }
+    }
+
+    // Memory-aware LRU cache for rendered PDF pages & thumbnails
+    private val pageCacheKb = (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceIn(6144, 49152)
+    private val pageBitmapCache = object : LruCache<String, Bitmap>(pageCacheKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    private fun getOrCreateSession(file: File): PdfSession? {
+        if (!file.exists() || file.length() == 0L) return null
+        val path = file.absolutePath
+        val lm = file.lastModified()
+        synchronized(sessionLock) {
+            val existing = sessions[path]
+            if (existing != null && existing.lastModified == lm) return existing
+            existing?.closeQuietly()
+            sessions.remove(path)
+            return runCatching {
+                val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(fd)
+                PdfSession(path, lm, fd, renderer).also { sessions[path] = it }
+            }.getOrNull()
+        }
+    }
+
+    fun invalidateFileCache(file: File) {
+        val path = file.absolutePath
+        synchronized(sessionLock) {
+            sessions.remove(path)?.closeQuietly()
+        }
+        val prefix = "$path|"
+        pageBitmapCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { pageBitmapCache.remove(it) }
+    }
+
+    fun clearPreviewCache() {
+        pageBitmapCache.evictAll()
+    }
+
     fun pdfsDir(context: Context): File = File(context.filesDir, "pdfs").apply { mkdirs() }
 
     fun getPdfFile(context: Context, fileName: String): File = File(pdfsDir(context), File(fileName).name)
 
-    suspend fun copyPdfToInternal(context: Context, uri: Uri): Pair<String, Int>? = withContext(Dispatchers.IO) {
+    suspend fun copyPdfToInternal(
+        context: Context,
+        uri: Uri,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Pair<String, Int>? = withContext(Dispatchers.IO) {
         runCatching {
             val fileName = "pdf_${UUID.randomUUID().toString().take(10)}.pdf"
             val dest = File(pdfsDir(context), fileName)
+            val totalBytes = runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }.getOrDefault(-1L)
+
+            val buf = ByteArray(STREAM_BUF_SIZE)
+            var copied = 0L
             context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { out -> input.copyTo(out) }
+                dest.outputStream().buffered(STREAM_BUF_SIZE).use { out ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        copied += n
+                        if (totalBytes > 0L) onProgress?.invoke((copied.toFloat() / totalBytes).coerceIn(0f, 0.99f))
+                    }
+                    out.flush()
+                }
             } ?: return@withContext null
+
             val pageCount = getPageCount(dest)
             if (pageCount <= 0) {
+                invalidateFileCache(dest)
                 dest.delete()
                 return@withContext null
             }
+            onProgress?.invoke(1f)
             fileName to pageCount
         }.getOrNull()
     }
 
     fun getPageCount(file: File): Int {
-        if (!file.exists()) return 0
-        return runCatching {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                PdfRenderer(fd).use { it.pageCount }
-            }
-        }.getOrDefault(0)
+        val session = getOrCreateSession(file) ?: return 0
+        return runCatching { session.renderer.pageCount }.getOrDefault(0)
+    }
+
+    suspend fun getPageAspectRatio(file: File, pageIndex: Int): Float = withContext(Dispatchers.IO) {
+        val session = getOrCreateSession(file) ?: return@withContext 0.707f
+        session.mutex.withLock {
+            runCatching {
+                if (pageIndex !in 0 until session.renderer.pageCount) return@withLock 0.707f
+                session.renderer.openPage(pageIndex).use { page ->
+                    (page.width.toFloat() / page.height.coerceAtLeast(1)).coerceIn(0.35f, 2.8f)
+                }
+            }.getOrDefault(0.707f)
+        }
+    }
+
+    fun getCachedPdfPageBitmap(file: File, pageIndex: Int, maxWidthPx: Int = 1080, rotationDeg: Int = 0): Bitmap? {
+        val key = "${file.absolutePath}|${file.lastModified()}|$pageIndex|$maxWidthPx|${rotationDeg % 360}"
+        val bmp = pageBitmapCache.get(key)
+        return if (bmp != null && !bmp.isRecycled) bmp else null
     }
 
     suspend fun renderPdfPageBitmap(
@@ -71,29 +175,46 @@ object PdfStudioEngine {
         rotationDeg: Int = 0,
     ): Bitmap? = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext null
-        runCatching {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                PdfRenderer(fd).use { renderer ->
-                    if (pageIndex !in 0 until renderer.pageCount) return@withContext null
-                    renderer.openPage(pageIndex).use { page ->
-                        val scale = (maxWidthPx.toFloat() / page.width.coerceAtLeast(1)).coerceIn(0.4f, 3.0f)
-                        val w = (page.width * scale).toInt().coerceAtLeast(1)
-                        val h = (page.height * scale).toInt().coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        if (rotationDeg % 360 != 0) {
-                            val m = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-                            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                        } else bmp
-                    }
-                }
+        val normRot = ((rotationDeg % 360) + 360) % 360
+        val cacheKey = "${file.absolutePath}|${file.lastModified()}|$pageIndex|$maxWidthPx|$normRot"
+        pageBitmapCache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) return@withContext cached
+        }
+
+        val session = getOrCreateSession(file) ?: return@withContext null
+        val rendered = session.mutex.withLock {
+            // Re-check cache after acquiring mutex
+            pageBitmapCache.get(cacheKey)?.let { cached ->
+                if (!cached.isRecycled) return@withLock cached
             }
-        }.getOrNull()
+            runCatching {
+                if (pageIndex !in 0 until session.renderer.pageCount) return@withLock null
+                session.renderer.openPage(pageIndex).use { page ->
+                    // Safe dimension cap keeps RAM healthy even on huge A0/poster PDFs
+                    val safeMaxW = maxWidthPx.coerceIn(180, 1800)
+                    val rawScale = safeMaxW.toFloat() / page.width.coerceAtLeast(1)
+                    val scale = rawScale.coerceIn(0.25f, 2.6f)
+                    val w = (page.width * scale).toInt().coerceIn(1, 2000)
+                    val h = (page.height * scale).toInt().coerceIn(1, 2600)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    val out = if (normRot != 0) {
+                        val m = Matrix().apply { postRotate(normRot.toFloat()) }
+                        Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true).also {
+                            if (it !== bmp) bmp.recycle()
+                        }
+                    } else bmp
+                    pageBitmapCache.put(cacheKey, out)
+                    out
+                }
+            }.getOrNull()
+        }
+        rendered
     }
 
     /**
-     * Merges multiple PDFs from SAF Uris into one local PDF file stored inside app storage.
+     * Merges multiple PDFs from SAF Uris into one local PDF file with safe per-page memory handling.
      */
     suspend fun mergePdfs(context: Context, uris: List<Uri>): Pair<String, Int>? = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext null
@@ -101,12 +222,17 @@ object PdfStudioEngine {
             val outPdf = PdfDocument()
             var totalPages = 0
             val tempFiles = mutableListOf<File>()
+            val buf = ByteArray(STREAM_BUF_SIZE)
             try {
                 for (uri in uris) {
                     val tmp = File(context.cacheDir, "m_${UUID.randomUUID().toString().take(8)}.pdf")
                     tempFiles.add(tmp)
                     context.contentResolver.openInputStream(uri)?.use { inp ->
-                        tmp.outputStream().use { out -> inp.copyTo(out) }
+                        tmp.outputStream().buffered(STREAM_BUF_SIZE).use { out ->
+                            while (true) {
+                                val n = inp.read(buf); if (n <= 0) break; out.write(buf, 0, n)
+                            }
+                        }
                     } ?: continue
                     ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
                         PdfRenderer(fd).use { renderer ->
@@ -114,7 +240,8 @@ object PdfStudioEngine {
                                 renderer.openPage(i).use { p ->
                                     val w = p.width.coerceAtLeast(100)
                                     val h = p.height.coerceAtLeast(100)
-                                    val bmp = Bitmap.createBitmap((w * 1.5f).toInt(), (h * 1.5f).toInt(), Bitmap.Config.ARGB_8888)
+                                    val scale = (1400f / maxOf(w, h)).coerceIn(0.6f, 1.5f)
+                                    val bmp = Bitmap.createBitmap((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                                     bmp.eraseColor(Color.WHITE)
                                     p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
                                     totalPages++
@@ -131,7 +258,7 @@ object PdfStudioEngine {
                 if (totalPages == 0) return@withContext null
                 val fileName = "merged_${UUID.randomUUID().toString().take(8)}.pdf"
                 val dest = File(pdfsDir(context), fileName)
-                dest.outputStream().use { outPdf.writeTo(it) }
+                dest.outputStream().buffered(STREAM_BUF_SIZE).use { outPdf.writeTo(it) }
                 fileName to totalPages
             } finally {
                 outPdf.close()
@@ -141,14 +268,15 @@ object PdfStudioEngine {
     }
 
     /**
-     * Renders an external annotated PDF (including reordered/rotated/blank pages, ink strokes,
-     * draggable shapes, text boxes, stamps, signatures, sticky notes, and permanent redactions).
+     * Memory-safe export of an external annotated PDF (including reordered/rotated/blank pages,
+     * ink strokes, floating shapes, stickers, WordArt, text boxes, stamps, signatures, and redactions).
      */
     suspend fun exportAnnotatedPdf(
         context: Context,
         doc: WordDocument,
         out: OutputStream,
         onlyIndices: List<Int>? = null,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ) = withContext(Dispatchers.IO) {
         val pdfFile = doc.sourcePdfFile?.let { getPdfFile(context, it) }
         val outPdf = PdfDocument()
@@ -158,6 +286,8 @@ object PdfStudioEngine {
                 List(cnt) { PdfPageTransform(it) }
             }
             val selectedPositions = onlyIndices?.filter { it in transforms.indices } ?: transforms.indices.toList()
+            val totalOut = selectedPositions.size.coerceAtLeast(1)
+            val maxDimCap = if (totalOut > 40) 1400 else 1750
             var outPageNum = 0
 
             val fd = if (pdfFile != null && pdfFile.exists()) {
@@ -177,13 +307,16 @@ object PdfStudioEngine {
                         renderer.openPage(tx.sourcePageIndex).use { srcPage ->
                             val rawW = srcPage.width.coerceAtLeast(100)
                             val rawH = srcPage.height.coerceAtLeast(100)
-                            val bmp = Bitmap.createBitmap((rawW * 1.8f).toInt(), (rawH * 1.8f).toInt(), Bitmap.Config.ARGB_8888)
+                            val scale = (maxDimCap.toFloat() / maxOf(rawW, rawH)).coerceIn(0.6f, 1.8f)
+                            val bmpW = (rawW * scale).toInt().coerceAtLeast(1)
+                            val bmpH = (rawH * scale).toInt().coerceAtLeast(1)
+                            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                             bmp.eraseColor(Color.WHITE)
                             srcPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
                             baseBmp = if (tx.rotationDeg % 360 != 0) {
                                 val m = Matrix().apply { postRotate(tx.rotationDeg.toFloat()) }
                                 val rot = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                                bmp.recycle()
+                                if (rot !== bmp) bmp.recycle()
                                 rot
                             } else bmp
                             val swap = (tx.rotationDeg % 180) != 0
@@ -212,12 +345,13 @@ object PdfStudioEngine {
                         overlays = doc.overlays.filter { it.pageIndex == pos }.sortedBy { it.zIndex },
                     )
                     outPdf.finishPage(page)
+                    onProgress?.invoke(outPageNum, totalOut)
                 }
             } finally {
                 renderer?.close()
                 fd?.close()
             }
-            outPdf.writeTo(out)
+            outPdf.writeTo(out.buffered(STREAM_BUF_SIZE))
         } finally {
             outPdf.close()
         }
@@ -231,7 +365,6 @@ object PdfStudioEngine {
         ink: List<InkStroke>,
         overlays: List<PageOverlayItem>,
     ) {
-        // Draw floating overlays
         for (o in overlays) {
             val rect = RectF(
                 o.xFrac * pageW,
@@ -317,6 +450,37 @@ object PdfStudioEngine {
                         canvas.restore()
                     }
                 }
+                OverlayKind.WORDART -> {
+                    val startC = if ((o.strokeArgb ushr 24) == 0) Color.parseColor("#2B579A") else o.strokeArgb
+                    val endC = if ((o.fillArgb ushr 24) == 0) Color.parseColor("#7B4DA0") else o.fillArgb
+                    val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, startC, endC, Shader.TileMode.CLAMP)
+                        this.alpha = (alpha * 0.9f).toInt()
+                    }
+                    canvas.drawRoundRect(rect, 10f, 10f, bgP)
+                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.WHITE
+                        this.alpha = alpha
+                        textSize = (rect.height() * 0.44f).coerceIn(12f, 36f)
+                        textAlign = Paint.Align.CENTER
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        setShadowLayer(4f, 1f, 2f, Color.argb(120, 0, 0, 0))
+                    }
+                    canvas.drawText(o.text.ifBlank { "WordArt" }, rect.centerX(), rect.centerY() + tp.textSize * 0.34f, tp)
+                }
+                OverlayKind.STICKER -> {
+                    val bg = if ((o.fillArgb ushr 24) > 0) o.fillArgb else Color.argb(45, Color.red(o.strokeArgb), Color.green(o.strokeArgb), Color.blue(o.strokeArgb))
+                    canvas.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg; this.alpha = minOf(alpha, Color.alpha(bg)) })
+                    canvas.drawRoundRect(rect, 14f, 14f, strokePaint)
+                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = o.textColorArgb
+                        this.alpha = alpha
+                        textSize = (minOf(rect.width(), rect.height()) * 0.50f).coerceIn(12f, 44f)
+                        textAlign = Paint.Align.CENTER
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    }
+                    canvas.drawText(o.text.ifBlank { "★" }, rect.centerX(), rect.centerY() + tp.textSize * 0.34f, tp)
+                }
                 OverlayKind.STAMP -> {
                     val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = o.strokeArgb; this.alpha = alpha; style = Paint.Style.STROKE; strokeWidth = 2.4f
@@ -349,7 +513,6 @@ object PdfStudioEngine {
             canvas.restore()
         }
 
-        // Draw direct ink strokes
         for (s in ink) {
             if (s.points.size < 2 || s.tool == InkTool.ERASER) continue
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -385,36 +548,58 @@ object PdfStudioEngine {
     }
 
     /**
-     * Lightweight pure-Kotlin PDF text extractor supporting uncompressed and FlateDecode content streams.
+     * Memory-safe chunked PDF text extractor. Never reads a 50-300 MB PDF wholly into RAM!
      */
     suspend fun extractEditableText(file: File, fallbackTitle: String): WordDocument = withContext(Dispatchers.IO) {
-        val raw = runCatching { file.readBytes() }.getOrNull() ?: return@withContext WordDocument(title = fallbackTitle)
+        if (!file.exists()) return@withContext WordDocument(title = fallbackTitle)
         val extractedLines = mutableListOf<String>()
-        val rawStr = String(raw, Charsets.ISO_8859_1)
-
-        var searchPos = 0
+        val maxScanBytes = 24L * 1024L * 1024L // scan up to first 24 MB safely without OOM
+        val chunkSize = 1024 * 1024 // 1 MB window
+        val buf = ByteArray(chunkSize)
+        var scanned = 0L
         var streamCount = 0
-        while (streamCount < 150) {
-            val sStart = rawStr.indexOf("stream", searchPos)
-            if (sStart == -1) break
-            var dataStart = sStart + 6
-            if (dataStart < raw.size && raw[dataStart] == '\r'.code.toByte()) dataStart++
-            if (dataStart < raw.size && raw[dataStart] == '\n'.code.toByte()) dataStart++
-            val sEnd = rawStr.indexOf("endstream", dataStart)
-            if (sEnd == -1) break
-            searchPos = sEnd + 9
-            streamCount++
 
-            val slice = raw.copyOfRange(dataStart, sEnd)
-            val headerWindow = rawStr.substring((sStart - 240).coerceAtLeast(0), sStart)
-            val decoded = if (headerWindow.contains("FlateDecode")) {
-                inflateQuietly(slice) ?: continue
-            } else slice
+        runCatching {
+            FileInputStream(file).use { fis ->
+                var tail = ByteArray(0)
+                while (scanned < maxScanBytes && streamCount < 180 && extractedLines.size < 1800) {
+                    val read = fis.read(buf)
+                    if (read <= 0) break
+                    scanned += read
+                    val combined = if (tail.isEmpty()) buf.copyOf(read) else tail + buf.copyOf(read)
+                    val combinedStr = String(combined, Charsets.ISO_8859_1)
 
-            val content = String(decoded, Charsets.ISO_8859_1)
-            if (!content.contains("BT") || !content.contains("ET")) continue
-            parseTextOperators(content, extractedLines)
-            if (extractedLines.size > 1500) break
+                    var searchPos = 0
+                    var lastCompleteEnd = 0
+                    while (streamCount < 180 && extractedLines.size < 1800) {
+                        val sStart = combinedStr.indexOf("stream", searchPos)
+                        if (sStart == -1) break
+                        var dataStart = sStart + 6
+                        if (dataStart < combined.size && combined[dataStart] == '\r'.code.toByte()) dataStart++
+                        if (dataStart < combined.size && combined[dataStart] == '\n'.code.toByte()) dataStart++
+                        val sEnd = combinedStr.indexOf("endstream", dataStart)
+                        if (sEnd == -1) break
+                        searchPos = sEnd + 9
+                        lastCompleteEnd = searchPos
+                        streamCount++
+
+                        val sliceLen = sEnd - dataStart
+                        if (sliceLen <= 0 || sliceLen > 1_500_000) continue
+                        val slice = combined.copyOfRange(dataStart, sEnd)
+                        val headerWindow = combinedStr.substring((sStart - 240).coerceAtLeast(0), sStart)
+                        val decoded = if (headerWindow.contains("FlateDecode")) {
+                            inflateQuietly(slice) ?: continue
+                        } else slice
+
+                        val content = String(decoded, Charsets.ISO_8859_1)
+                        if (!content.contains("BT") || !content.contains("ET")) continue
+                        parseTextOperators(content, extractedLines)
+                    }
+                    // Retain up to 64 KB tail to catch streams spanning chunk boundaries
+                    val keepFrom = maxOf(lastCompleteEnd, combined.size - 65536).coerceAtLeast(0)
+                    tail = combined.copyOfRange(keepFrom, combined.size)
+                }
+            }
         }
 
         val blocks = extractedLines
@@ -432,9 +617,9 @@ object PdfStudioEngine {
         val inflater = Inflater()
         inflater.setInput(bytes)
         val out = ByteArrayOutputStream()
-        val buf = ByteArray(4096)
+        val buf = ByteArray(8192)
         var total = 0
-        while (!inflater.finished() && total < 2_000_000) {
+        while (!inflater.finished() && total < 1_500_000) {
             val n = inflater.inflate(buf)
             if (n <= 0) break
             out.write(buf, 0, n)

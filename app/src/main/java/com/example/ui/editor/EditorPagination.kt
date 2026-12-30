@@ -286,6 +286,12 @@ fun paginateBlocks(
                 flushPage()
             }
 
+            is DocBlock.SectionBreak -> {
+                if (cur.isNotEmpty()) flushPage()
+                cur.add(PageFragment.WholeBlock(idx))
+                flushPage()
+            }
+
             is DocBlock.CoverPage -> {
                 if (cur.isNotEmpty()) flushPage()
                 cur.add(PageFragment.WholeBlock(idx))
@@ -511,4 +517,10 @@ private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pa
     is DocBlock.TableOfContents -> 130f
     is DocBlock.ListOfFigures -> 95f
     is DocBlock.Bibliography -> 110f
+    is DocBlock.SectionBreak -> 26f
+    is DocBlock.WordArt -> 56f
+    is DocBlock.FormField -> 40f
+    is DocBlock.McqGroup -> if (block.twoColumns) 74f else 112f
+    is DocBlock.IndexBlock -> 115f
+    is DocBlock.CrossRef -> 28f
 }

@@ -67,6 +67,21 @@ object ImageHelper {
             fileName
         }
 
+    fun saveMediaStream(context: Context, input: java.io.InputStream, ext: String): String {
+        val cleanExt = ext.lowercase().takeIf { it in setOf("png", "jpg", "jpeg", "webp") } ?: "png"
+        val fileName = "imp_${UUID.randomUUID().toString().take(10)}.$cleanExt"
+        val outFile = File(mediaDir(context), fileName)
+        val buf = ByteArray(64 * 1024)
+        FileOutputStream(outFile).use { out ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+        }
+        return fileName
+    }
+
     suspend fun loadBitmap(context: Context, fileName: String, reqMaxPx: Int = 1080): Bitmap? =
         withContext(Dispatchers.IO) {
             val cached = memoryCache.get(fileName)

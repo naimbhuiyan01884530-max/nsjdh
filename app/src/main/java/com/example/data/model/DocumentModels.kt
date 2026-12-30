@@ -192,7 +192,52 @@ enum class OverlayKind(val label: String) {
     STICKY_NOTE("Note"),
     REDACTION("Redact"),
     IMAGE("Image"),
+    WORDART("WordArt"),
+    STICKER("Sticker"),
 }
+
+enum class ImageFrameStyle(val label: String) {
+    NONE("None"),
+    ROUNDED("Rounded"),
+    POLAROID("Polaroid"),
+    SHADOW("Shadow"),
+    DOUBLE_FRAME("Double"),
+    NEWSPAPER("Border"),
+}
+
+enum class TableBorderStyle(val label: String) {
+    FULL_GRID("Grid"),
+    HORIZONTAL("Lines"),
+    OUTER_BOX("Outer"),
+    MINIMAL("Minimal"),
+    NONE("None"),
+}
+
+enum class WordArtStyle(val label: String) {
+    GRADIENT_BLUE("Royal"),
+    SUNSET("Sunset"),
+    EMERALD("Emerald"),
+    OUTLINE("Outline"),
+    SHADOW_DARK("Classic"),
+    RIBBON("Ribbon"),
+}
+
+enum class CalloutCardStyle(val label: String, val accentArgb: Int, val bgArgb: Int, val iconGlyph: String) {
+    TIP("Tip", 0xFF2E7D32.toInt(), 0x1A2E7D32, "💡"),
+    INFO("Info", 0xFF1565C0.toInt(), 0x1A1565C0, "ℹ"),
+    WARNING("Warning", 0xFFED6C02.toInt(), 0x1AED6C02, "⚠"),
+    IMPORTANT("Important", 0xFF6A1B9A.toInt(), 0x1A6A1B9A, "★"),
+    SUCCESS("Success", 0xFF00796B.toInt(), 0x1A00796B, "✓"),
+    QUOTE("Quote", 0xFF455A64.toInt(), 0x14455A64, "❝"),
+}
+
+data class DocumentMetadata(
+    val author: String = "",
+    val subject: String = "",
+    val keywords: String = "",
+    val category: String = "",
+    val company: String = "",
+)
 
 enum class CitationStyle(val label: String) {
     APA("APA"),
@@ -246,6 +291,8 @@ data class TableCellData(
     val bold: Boolean = false,
     val align: DocAlign = DocAlign.LEFT,
     val bgColorArgb: Int? = null,
+    val textColorArgb: Int? = null,
+    val colSpan: Int = 1,
 )
 
 data class ChartSeries(
@@ -339,6 +386,8 @@ sealed class DocBlock {
         val rows: List<List<TableCellData>>,
         val hasHeaderRow: Boolean = true,
         val stylePreset: TableStylePreset = TableStylePreset.BLUE_HEADER,
+        val borderStyle: TableBorderStyle = TableBorderStyle.FULL_GRID,
+        val repeatHeaderRow: Boolean = true,
     ) : DocBlock()
 
     data class Image(
@@ -351,6 +400,8 @@ sealed class DocBlock {
         val hasBorder: Boolean = false,
         val filterMode: ImageFilterMode = ImageFilterMode.ORIGINAL,
         val rotationDeg: Int = 0,
+        val frameStyle: ImageFrameStyle = ImageFrameStyle.NONE,
+        val autoFigureNumber: Boolean = false,
     ) : DocBlock()
 
     data class Divider(
@@ -420,6 +471,50 @@ sealed class DocBlock {
         val title: String = "References",
         val style: CitationStyle = CitationStyle.APA,
     ) : DocBlock()
+
+    data class SectionBreak(
+        override val id: String = UUID.randomUUID().toString(),
+        val label: String = "Section Break (Next Page)",
+        val orientationOverride: PageOrientation? = null,
+        val columnsOverride: Int? = null,
+    ) : DocBlock()
+
+    data class WordArt(
+        override val id: String = UUID.randomUUID().toString(),
+        val text: String = "WordArt Heading",
+        val style: WordArtStyle = WordArtStyle.GRADIENT_BLUE,
+        val fontFamily: String = "Inter",
+        val fontSizeSp: Float = 26f,
+    ) : DocBlock()
+
+    data class FormField(
+        override val id: String = UUID.randomUUID().toString(),
+        val label: String = "Full Name",
+        val fieldType: String = "LINE",
+        val options: List<String> = emptyList(),
+        val value: String = "",
+    ) : DocBlock()
+
+    data class McqGroup(
+        override val id: String = UUID.randomUUID().toString(),
+        val question: String = "Question text here?",
+        val options: List<String> = listOf("Option 1", "Option 2", "Option 3", "Option 4"),
+        val bengaliLabels: Boolean = false,
+        val twoColumns: Boolean = true,
+        val answerIndex: Int? = null,
+    ) : DocBlock()
+
+    data class IndexBlock(
+        override val id: String = UUID.randomUUID().toString(),
+        val title: String = "Index (A–Z)",
+    ) : DocBlock()
+
+    data class CrossRef(
+        override val id: String = UUID.randomUUID().toString(),
+        val targetBlockId: String,
+        val label: String,
+        val prefix: String = "See",
+    ) : DocBlock()
 }
 
 data class PageDesignOverride(
@@ -458,6 +553,13 @@ data class PageSetup(
     val watermarkText: String = "",
     val watermarkOpacity: Float = 0.08f,
     val watermarkAngleDeg: Float = -35f,
+    val watermarkColorArgb: Int = 0xFF2B579A.toInt(),
+    val watermarkScale: Float = 1.0f,
+    val differentOddEvenHeaders: Boolean = false,
+    val evenHeaderText: String = "",
+    val evenFooterText: String = "",
+    val mirrorMargins: Boolean = false,
+    val themeId: String = "classic",
     val showRuler: Boolean = false,
     val showGridlines: Boolean = false,
     val showLineNumbers: Boolean = false,
@@ -477,6 +579,20 @@ data class PageSetup(
             showGridlines = ov.showGridlines ?: showGridlines,
         )
     }
+
+    fun headerForPage(pageNumber1Based: Int): String =
+        if (differentOddEvenHeaders && pageNumber1Based % 2 == 0) evenHeaderText.ifBlank { headerText }
+        else headerText
+
+    fun footerForPage(pageNumber1Based: Int): String =
+        if (differentOddEvenHeaders && pageNumber1Based % 2 == 0) evenFooterText.ifBlank { footerText }
+        else footerText
+
+    fun effLeftPtForPage(pageNumber1Based: Int): Float =
+        if (mirrorMargins && pageNumber1Based % 2 == 0) effRightPt() else effLeftPt()
+
+    fun effRightPtForPage(pageNumber1Based: Int): Float =
+        if (mirrorMargins && pageNumber1Based % 2 == 0) effLeftPt() else effRightPt()
 
     fun effWidthPt(): Int {
         val base = if (useCustomSize) customWidthPt.coerceIn(280, 1200) else pageSize.widthPt
@@ -518,6 +634,7 @@ data class WordDocument(
     val trackChangesEnabled: Boolean = false,
     val wordGoal: Int = 0,
     val pinHash: String? = null,
+    val metadata: DocumentMetadata = DocumentMetadata(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

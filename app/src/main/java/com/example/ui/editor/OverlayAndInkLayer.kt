@@ -38,9 +38,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -664,6 +666,50 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(item.text.uppercase().ifBlank { "STAMP" }, color = Color(item.strokeArgb), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+        OverlayKind.WORDART -> {
+            val c1 = Color(item.strokeArgb)
+            val c2 = if ((item.fillArgb ushr 24) > 0) Color(item.fillArgb) else c1.copy(alpha = 0.72f)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(listOf(c1, c2)))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.text.ifBlank { "WordArt" },
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(item.textColorArgb),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        shadow = Shadow(color = Color.Black.copy(alpha = 0.35f), offset = Offset(1.5f, 2f), blurRadius = 4f),
+                    ),
+                )
+            }
+        }
+        OverlayKind.STICKER -> {
+            val fill = if ((item.fillArgb ushr 24) > 0) Color(item.fillArgb) else Color(item.strokeArgb).copy(alpha = 0.16f)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(fill)
+                    .border(1.5.dp, Color(item.strokeArgb), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.text.ifBlank { "★" },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(item.textColorArgb),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
             }
         }
         OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT -> {

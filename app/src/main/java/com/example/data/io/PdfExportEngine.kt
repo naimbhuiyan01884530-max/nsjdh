@@ -5,15 +5,18 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.example.data.model.ChartType
@@ -22,11 +25,13 @@ import com.example.data.model.DiagramType
 import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
+import com.example.data.model.ImageFrameStyle
 import com.example.data.model.ListType
 import com.example.data.model.PageBorderStyle
 import com.example.data.model.PageNumberFormat
 import com.example.data.model.ParagraphKind
 import com.example.data.model.StationeryStyle
+import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableStylePreset
 import com.example.data.model.WordDocument
 import com.example.data.util.BarcodeQrEngine
@@ -162,10 +167,13 @@ object PdfExportEngine {
             drawPageBorder(c, pageW.toFloat(), pageH.toFloat(), pSetup.pageBorderStyle, pSetup.pageBorderColorArgb, pSetup.pageBorderWidthPt)
 
             if (pSetup.watermarkText.isNotBlank()) {
-                val alpha = (pSetup.watermarkOpacity.coerceIn(0.03f, 0.45f) * 255).toInt()
+                val alpha = (pSetup.watermarkOpacity.coerceIn(0.03f, 0.55f) * 255).toInt()
+                val baseCol = pSetup.watermarkColorArgb
+                val wmCol = if (pDark && baseCol == 0xFF2B579A.toInt()) Color.argb(alpha, 255, 255, 255)
+                    else Color.argb(alpha, Color.red(baseCol), Color.green(baseCol), Color.blue(baseCol))
                 val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (pDark) Color.argb(alpha, 255, 255, 255) else Color.argb(alpha, 43, 87, 154)
-                    textSize = (pageW * 0.1f).coerceIn(32f, 68f)
+                    color = wmCol
+                    textSize = (pageW * 0.1f * pSetup.watermarkScale.coerceIn(0.5f, 2.0f)).coerceIn(22f, 110f)
                     textAlign = Paint.Align.CENTER
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 }
@@ -175,15 +183,19 @@ object PdfExportEngine {
                 c.restore()
             }
 
+            val effLeft = pSetup.effLeftPtForPage(pNum - 1)
+            val effRight = pSetup.effRightPtForPage(pNum - 1)
             val hideHf = pSetup.differentFirstPage && pNum == 1
-            if (!hideHf && pSetup.headerText.isNotBlank()) {
+            val hdrText = pSetup.headerForPage(pNum - 1)
+            val ftrText = pSetup.footerForPage(pNum - 1)
+            if (!hideHf && hdrText.isNotBlank()) {
                 val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
-                c.drawText(pSetup.headerText, mLeft, mTop - 6f, hp)
+                c.drawText(hdrText, effLeft, mTop - 6f, hp)
             }
-            if (!hideHf && (pSetup.footerText.isNotBlank() || pSetup.showPageNumbers)) {
+            if (!hideHf && (ftrText.isNotBlank() || pSetup.showPageNumbers)) {
                 val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
                 val fy = pageH - mBottom + 14f
-                if (pSetup.footerText.isNotBlank()) c.drawText(pSetup.footerText, mLeft, fy, fp)
+                if (ftrText.isNotBlank()) c.drawText(ftrText, effLeft, fy, fp)
                 if (pSetup.showPageNumbers) {
                     val totalDisplay = maxOf(estimatedTotalPages, pNum)
                     val label = when (pSetup.pageNumberFormat) {
@@ -191,7 +203,7 @@ object PdfExportEngine {
                         PageNumberFormat.PAGE_OF_N -> "$pNum / $totalDisplay"
                         PageNumberFormat.ROMAN -> toRoman(pNum).lowercase()
                     }
-                    c.drawText(label, pageW - mRight - fp.measureText(label), fy, fp)
+                    c.drawText(label, pageW - effRight - fp.measureText(label), fy, fp)
                 }
             }
         }
@@ -227,6 +239,7 @@ object PdfExportEngine {
 
         decoratePage(canvas, pageNumber)
         var numberedCounter = 0
+        var figureCounter = 0
 
         for (block in doc.blocks) {
             if (block is DocBlock.Paragraph && block.listType == ListType.NUMBERED) numberedCounter++ else numberedCounter = 0
@@ -372,31 +385,58 @@ object PdfExportEngine {
                     val cols = block.rows.maxOfOrNull { it.size } ?: 1
                     val cw = colW / cols
                     val pad = 5f
-                    val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#B0B9C6"); style = Paint.Style.STROKE; strokeWidth = 0.7f }
+                    val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color.parseColor("#374151") else Color.parseColor("#B0B9C6")
+                        style = Paint.Style.STROKE
+                        strokeWidth = if (block.borderStyle == TableBorderStyle.OUTER_BOX) 1.0f else 0.7f
+                    }
                     block.rows.forEachIndexed { rIdx, row ->
                         val isHdr = block.hasHeaderRow && rIdx == 0
                         val layouts = row.mapIndexed { cIdx, cell ->
                             val disp = TableFormulaEngine.evaluateCell(block, rIdx, cIdx)
                             val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                                 textSize = 10f
-                                color = if (isHdr && (block.stylePreset == TableStylePreset.BLUE_HEADER || block.stylePreset == TableStylePreset.DARK_SLATE)) Color.WHITE else defaultInk
+                                color = cell.textColorArgb ?: if (isHdr && (block.stylePreset == TableStylePreset.BLUE_HEADER || block.stylePreset == TableStylePreset.DARK_SLATE)) Color.WHITE else defaultInk
                                 typeface = if (cell.bold || isHdr) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.SANS_SERIF
                             }
-                            StaticLayout.Builder.obtain(disp, 0, disp.length, tp, (cw - pad * 2f).toInt().coerceAtLeast(18)).build()
+                            val align = when (cell.align) {
+                                DocAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+                                DocAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                                else -> Layout.Alignment.ALIGN_NORMAL
+                            }
+                            StaticLayout.Builder.obtain(disp, 0, disp.length, tp, (cw - pad * 2f).toInt().coerceAtLeast(18))
+                                .setAlignment(align)
+                                .build()
                         }
                         val rh = (layouts.maxOfOrNull { it.height } ?: 14) + pad * 2f
                         if (y + rh > bottomLimit && y > topLimit + 4f) newPage()
                         layouts.forEachIndexed { cIdx, sl ->
+                            val cell = row[cIdx]
                             val left = mLeft + cIdx * cw
                             val rect = RectF(left, y, left + cw, y + rh)
-                            val bg = when {
+                            val bg = cell.bgColorArgb ?: when {
                                 isHdr && block.stylePreset == TableStylePreset.BLUE_HEADER -> Color.parseColor("#2B579A")
                                 isHdr && block.stylePreset == TableStylePreset.DARK_SLATE -> Color.parseColor("#253042")
                                 block.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1 -> Color.parseColor("#EEF2F7")
                                 else -> null
                             }
                             if (bg != null) canvas.drawRect(rect, Paint().apply { color = bg })
-                            canvas.drawRect(rect, border)
+                            when (block.borderStyle) {
+                                TableBorderStyle.NONE -> Unit
+                                TableBorderStyle.HORIZONTAL -> {
+                                    canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, border)
+                                }
+                                TableBorderStyle.MINIMAL -> {
+                                    if (isHdr) canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, border)
+                                }
+                                TableBorderStyle.OUTER_BOX -> {
+                                    if (rIdx == 0) canvas.drawLine(rect.left, rect.top, rect.right, rect.top, border)
+                                    if (rIdx == block.rows.lastIndex) canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, border)
+                                    if (cIdx == 0) canvas.drawLine(rect.left, rect.top, rect.left, rect.bottom, border)
+                                    if (cIdx == row.lastIndex) canvas.drawLine(rect.right, rect.top, rect.right, rect.bottom, border)
+                                }
+                                TableBorderStyle.FULL_GRID -> canvas.drawRect(rect, border)
+                            }
                             canvas.save(); canvas.translate(left + pad, y + pad); sl.draw(canvas); canvas.restore()
                         }
                         y += rh
@@ -407,21 +447,54 @@ object PdfExportEngine {
                 is DocBlock.Image -> {
                     val raw = ImageHelper.loadBitmapSyncForPdf(context, block.fileName, 1100)
                     if (raw != null) {
+                        figureCounter++
                         val bmp = ScanFilterHelper.applyFilterAndRotation(raw, block.filterMode, block.rotationDeg)
                         val dw = fullContentW * block.widthFraction.coerceIn(0.25f, 1.0f)
                         val dh = (dw * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))).coerceAtMost(pageH * 0.52f)
-                        if (y + dh > bottomLimit && y > topLimit + 4f) newPage()
+                        val extraFrameBot = if (block.frameStyle == ImageFrameStyle.POLAROID) 20f else 0f
+                        if (y + dh + extraFrameBot > bottomLimit && y > topLimit + 4f) newPage()
                         val lx = when (block.align) {
                             DocAlign.LEFT -> mLeft
                             DocAlign.RIGHT -> pageW - mRight - dw
                             else -> mLeft + (fullContentW - dw) / 2f
                         }
-                        canvas.drawBitmap(bmp, null, RectF(lx, y, lx + dw, y + dh), Paint(Paint.FILTER_BITMAP_FLAG))
-                        if (block.hasBorder) canvas.drawRect(RectF(lx, y, lx + dw, y + dh), Paint().apply { color = mutedInk; style = Paint.Style.STROKE; strokeWidth = 1f })
-                        y += dh + 6f
-                        if (block.caption.isNotBlank()) {
+                        val imgRect = RectF(lx, y, lx + dw, y + dh)
+                        when (block.frameStyle) {
+                            ImageFrameStyle.POLAROID -> {
+                                canvas.drawRoundRect(RectF(lx - 6f, y - 6f, lx + dw + 6f, y + dh + 22f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setShadowLayer(5f, 0f, 2f, Color.argb(45, 0, 0, 0)) })
+                                canvas.drawRoundRect(RectF(lx - 6f, y - 6f, lx + dw + 6f, y + dh + 22f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0"); style = Paint.Style.STROKE; strokeWidth = 0.8f })
+                            }
+                            ImageFrameStyle.SHADOW -> {
+                                canvas.drawRoundRect(RectF(lx + 2f, y + 3f, lx + dw + 3f, y + dh + 4f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(42, 0, 0, 0) })
+                            }
+                            ImageFrameStyle.DOUBLE_FRAME -> {
+                                canvas.drawRect(RectF(lx - 4f, y - 4f, lx + dw + 4f, y + dh + 4f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 1.4f })
+                                canvas.drawRect(RectF(lx - 1.5f, y - 1.5f, lx + dw + 1.5f, y + dh + 1.5f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 0.6f })
+                            }
+                            ImageFrameStyle.NEWSPAPER -> {
+                                canvas.drawRect(RectF(lx - 3f, y - 3f, lx + dw + 3f, y + dh + 3f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1F2937"); style = Paint.Style.STROKE; strokeWidth = 2f })
+                            }
+                            ImageFrameStyle.ROUNDED, ImageFrameStyle.NONE -> Unit
+                        }
+                        canvas.save()
+                        if (block.frameStyle == ImageFrameStyle.ROUNDED) {
+                            val clipPath = Path().apply { addRoundRect(imgRect, 12f, 12f, Path.Direction.CW) }
+                            canvas.clipPath(clipPath)
+                        }
+                        canvas.drawBitmap(bmp, null, imgRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                        canvas.restore()
+                        if (block.hasBorder && block.frameStyle == ImageFrameStyle.NONE) {
+                            canvas.drawRect(imgRect, Paint().apply { color = mutedInk; style = Paint.Style.STROKE; strokeWidth = 1f })
+                        }
+                        y += dh + extraFrameBot + 6f
+                        val capText = buildString {
+                            if (block.autoFigureNumber) append("Figure $figureCounter")
+                            if (block.autoFigureNumber && block.caption.isNotBlank()) append(": ")
+                            append(block.caption)
+                        }
+                        if (capText.isNotBlank()) {
                             val cp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 9.5f; textAlign = Paint.Align.CENTER; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC) }
-                            canvas.drawText(block.caption, pageW / 2f, y + 8f, cp)
+                            canvas.drawText(capText, pageW / 2f, y + 8f, cp)
                             y += 16f
                         }
                     }
@@ -521,6 +594,104 @@ object PdfExportEngine {
                 is DocBlock.Bibliography -> {
                     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 13f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
                     canvas.drawText(block.title, mLeft, y + 12f, tp); y += 22f
+                }
+
+                is DocBlock.SectionBreak -> newPage()
+
+                is DocBlock.WordArt -> {
+                    val wh = 48f
+                    if (y + wh > bottomLimit && y > topLimit + 4f) newPage()
+                    val r = RectF(mLeft, y, mLeft + fullContentW, y + wh)
+                    val (c1, c2) = when (block.style) {
+                        com.example.data.model.WordArtStyle.GRADIENT_BLUE -> 0xFF1E3A8A.toInt() to 0xFF0EA5E9.toInt()
+                        com.example.data.model.WordArtStyle.SUNSET -> 0xFFDC2626.toInt() to 0xFFF97316.toInt()
+                        com.example.data.model.WordArtStyle.EMERALD -> 0xFF065F46.toInt() to 0xFF10B981.toInt()
+                        com.example.data.model.WordArtStyle.SHADOW_DARK -> 0xFF0F172A.toInt() to 0xFF334155.toInt()
+                        com.example.data.model.WordArtStyle.RIBBON -> 0xFF6B21A8.toInt() to 0xFFEC4899.toInt()
+                        com.example.data.model.WordArtStyle.OUTLINE -> Color.WHITE to Color.WHITE
+                    }
+                    if (block.style == com.example.data.model.WordArtStyle.OUTLINE) {
+                        canvas.drawRoundRect(r, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 2f
+                        })
+                    } else {
+                        canvas.drawRoundRect(r, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = LinearGradient(r.left, r.top, r.right, r.bottom, c1, c2, Shader.TileMode.CLAMP)
+                        })
+                    }
+                    val wp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (block.style == com.example.data.model.WordArtStyle.OUTLINE) Color.parseColor("#2B579A") else Color.WHITE
+                        textSize = 20f
+                        textAlign = Paint.Align.CENTER
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        if (block.style != com.example.data.model.WordArtStyle.OUTLINE) {
+                            setShadowLayer(4f, 1.5f, 2f, Color.argb(90, 0, 0, 0))
+                        }
+                    }
+                    canvas.drawText(block.text.ifBlank { "WordArt" }, r.centerX(), r.centerY() + 7f, wp)
+                    y += wh + 10f
+                }
+
+                is DocBlock.FormField -> {
+                    val fh = 32f
+                    if (y + fh > bottomLimit && y > topLimit + 4f) newPage()
+                    val r = RectF(mLeft, y, mLeft + fullContentW, y + fh)
+                    canvas.drawRoundRect(r, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(14, 43, 87, 154) })
+                    canvas.drawRoundRect(r, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CBD5E1"); style = Paint.Style.STROKE; strokeWidth = 0.8f })
+                    val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 10f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+                    val vp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 10f }
+                    val labelStr = "${block.label}: "
+                    canvas.drawText(labelStr, r.left + 10f, r.centerY() + 3.5f, lp)
+                    val valStr = block.value.ifBlank { "________________________" }
+                    canvas.drawText(valStr, r.left + 10f + lp.measureText(labelStr), r.centerY() + 3.5f, vp)
+                    y += fh + 8f
+                }
+
+                is DocBlock.McqGroup -> {
+                    val optRows = if (block.twoColumns) (block.options.size + 1) / 2 else block.options.size
+                    val mh = 22f + optRows * 16f + 10f
+                    if (y + mh > bottomLimit && y > topLimit + 4f) newPage()
+                    val qp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 11f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+                    canvas.drawText(block.question, mLeft, y + 12f, qp)
+                    y += 20f
+                    val op = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 10f }
+                    val labels = if (block.bengaliLabels) listOf("ক", "খ", "গ", "ঘ", "ঙ") else listOf("A", "B", "C", "D", "E")
+                    block.options.forEachIndexed { i, opt ->
+                        val lbl = labels.getOrElse(i) { "${i + 1}" }
+                        val text = "($lbl) $opt"
+                        if (block.twoColumns) {
+                            val col = i % 2
+                            val ox = mLeft + col * (fullContentW / 2f) + 8f
+                            canvas.drawText(text, ox, y + 10f, op)
+                            if (col == 1 || i == block.options.lastIndex) y += 16f
+                        } else {
+                            canvas.drawText(text, mLeft + 10f, y + 10f, op)
+                            y += 16f
+                        }
+                    }
+                    y += 8f
+                }
+
+                is DocBlock.IndexBlock -> {
+                    val entries = com.example.ui.editor.buildAzIndexEntries(doc.blocks)
+                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 13f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+                    canvas.drawText(block.title, mLeft, y + 12f, tp); y += 20f
+                    val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 10.5f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+                    val ep = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 9.5f }
+                    entries.take(12).forEach { (letter, terms) ->
+                        if (y + 15f > bottomLimit) newPage()
+                        canvas.drawText("$letter — ", mLeft, y + 10f, lp)
+                        canvas.drawText(terms.joinToString(", ").take(72), mLeft + 24f, y + 10f, ep)
+                        y += 15f
+                    }
+                    y += 8f
+                }
+
+                is DocBlock.CrossRef -> {
+                    if (y + 20f > bottomLimit && y > topLimit + 4f) newPage()
+                    val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 10f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC) }
+                    canvas.drawText("${block.prefix} ${block.label}".trim(), mLeft, y + 12f, rp)
+                    y += 20f
                 }
             }
         }

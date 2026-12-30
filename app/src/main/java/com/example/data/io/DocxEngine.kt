@@ -5,13 +5,14 @@ import android.util.Xml
 import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
+import com.example.data.model.DocumentMetadata
 import com.example.data.model.InlineStyle
 import com.example.data.model.ListType
-import com.example.data.model.PageMarginsPreset
 import com.example.data.model.PageOrientation
 import com.example.data.model.PageSetup
 import com.example.data.model.PageSizePreset
 import com.example.data.model.ParagraphKind
+import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.TextSpanRange
@@ -20,6 +21,8 @@ import com.example.data.util.ImageHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -28,12 +31,25 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * Lightweight, zero-dependency OpenXML (.docx) reader and writer built on java.util.zip and
- * Android XmlPullParser. Runs strictly on Dispatchers.IO for ANR-free heavy document processing.
+ * Streaming, zero-dependency OpenXML (.docx) reader and writer.
+ * Streams media straight to disk and parses XML from a temp file so even
+ * 50–300 MB Word documents import/export cleanly without RAM spikes.
  */
 object DocxEngine {
 
     private data class MediaEntry(val relId: String, val zipName: String, val fileName: String, val ext: String)
+    private data class ParsedSectionSetup(
+        val widthPt: Int? = null,
+        val heightPt: Int? = null,
+        val orientation: PageOrientation = PageOrientation.PORTRAIT,
+        val mTop: Float? = null,
+        val mBottom: Float? = null,
+        val mLeft: Float? = null,
+        val mRight: Float? = null,
+        val mirrorMargins: Boolean = false,
+    )
+
+    private const val BUF_SIZE = 64 * 1024
 
     suspend fun exportDocx(context: Context, doc: WordDocument, out: OutputStream) =
         withContext(Dispatchers.IO) {
@@ -56,27 +72,41 @@ object DocxEngine {
                 }
             }
             val imageRelMap = mediaEntries.associate { it.fileName to it.relId }
+            val setup = doc.pageSetup
+            val hasEvenHdr = setup.differentOddEvenHeaders && setup.evenHeaderText.isNotBlank()
+            val hasEvenFtr = setup.differentOddEvenHeaders && setup.evenFooterText.isNotBlank()
 
-            ZipOutputStream(out.buffered()).use { zip ->
-                writeEntry(zip, "[Content_Types].xml", buildContentTypesXml(mediaEntries, doc.pageSetup))
+            ZipOutputStream(out.buffered(BUF_SIZE)).use { zip ->
+                writeEntry(zip, "[Content_Types].xml", buildContentTypesXml(mediaEntries, setup, hasEvenHdr, hasEvenFtr))
                 writeEntry(zip, "_rels/.rels", buildRootRelsXml())
-                writeEntry(zip, "word/_rels/document.xml.rels", buildDocumentRelsXml(mediaEntries, doc.pageSetup))
+                writeEntry(zip, "docProps/core.xml", buildCorePropsXml(doc))
+                writeEntry(zip, "word/_rels/document.xml.rels", buildDocumentRelsXml(mediaEntries, setup, hasEvenHdr, hasEvenFtr))
                 writeEntry(zip, "word/styles.xml", buildStylesXml())
                 writeEntry(zip, "word/numbering.xml", buildNumberingXml())
-                if (doc.pageSetup.headerText.isNotBlank()) {
-                    writeEntry(zip, "word/header1.xml", buildHeaderFooterXml(doc.pageSetup.headerText))
+                if (setup.headerText.isNotBlank()) {
+                    writeEntry(zip, "word/header1.xml", buildHeaderFooterXml(isHeader = true, text = setup.headerText))
                 }
-                if (doc.pageSetup.footerText.isNotBlank() || doc.pageSetup.showPageNumbers) {
-                    val text = doc.pageSetup.footerText
-                    writeEntry(zip, "word/footer1.xml", buildHeaderFooterXml(text, doc.pageSetup.showPageNumbers))
+                if (hasEvenHdr) {
+                    writeEntry(zip, "word/header2.xml", buildHeaderFooterXml(isHeader = true, text = setup.evenHeaderText))
                 }
-                writeEntry(zip, "word/document.xml", buildDocumentXml(doc, imageRelMap))
+                if (setup.footerText.isNotBlank() || setup.showPageNumbers) {
+                    writeEntry(zip, "word/footer1.xml", buildHeaderFooterXml(isHeader = false, text = setup.footerText, addPageNum = setup.showPageNumbers))
+                }
+                if (hasEvenFtr) {
+                    writeEntry(zip, "word/footer2.xml", buildHeaderFooterXml(isHeader = false, text = setup.evenFooterText, addPageNum = setup.showPageNumbers))
+                }
+                writeEntry(zip, "word/document.xml", buildDocumentXml(doc, imageRelMap, hasEvenHdr, hasEvenFtr))
 
+                val buf = ByteArray(BUF_SIZE)
                 for (media in mediaEntries) {
                     val f = ImageHelper.getMediaFile(context, media.fileName)
                     if (f.exists()) {
                         zip.putNextEntry(ZipEntry("word/${media.zipName}"))
-                        f.inputStream().use { it.copyTo(zip) }
+                        f.inputStream().buffered(BUF_SIZE).use { inp ->
+                            while (true) {
+                                val n = inp.read(buf); if (n <= 0) break; zip.write(buf, 0, n)
+                            }
+                        }
                         zip.closeEntry()
                     }
                 }
@@ -85,48 +115,95 @@ object DocxEngine {
 
     suspend fun importDocx(context: Context, input: InputStream, fallbackTitle: String): WordDocument =
         withContext(Dispatchers.IO) {
-            var documentXmlBytes: ByteArray? = null
+            val tmpDocXml = File(context.cacheDir, "docx_doc_${UUID.randomUUID().toString().take(8)}.xml")
             val relsMap = mutableMapOf<String, String>()
-            val mediaBytesMap = mutableMapOf<String, ByteArray>()
+            val savedMediaFiles = mutableMapOf<String, String>()
+            var headerText = ""
+            var footerText = ""
+            var metadata = DocumentMetadata()
+            var coreTitle: String? = null
+            var hasDocXml = false
+            val buf = ByteArray(BUF_SIZE)
 
-            ZipInputStream(input.buffered()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val name = entry.name.replace('\\', '/')
-                        when {
-                            name == "word/document.xml" -> documentXmlBytes = zip.readBytes()
-                            name == "word/_rels/document.xml.rels" -> {
-                                parseRels(zip.readBytes(), relsMap)
-                            }
-                            name.startsWith("word/media/") -> {
-                                mediaBytesMap[name.removePrefix("word/")] = zip.readBytes()
+            try {
+                ZipInputStream(input.buffered(BUF_SIZE)).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            val name = entry.name.replace('\\', '/')
+                            when {
+                                name == "word/document.xml" -> {
+                                    tmpDocXml.outputStream().buffered(BUF_SIZE).use { out ->
+                                        while (true) {
+                                            val n = zip.read(buf); if (n <= 0) break; out.write(buf, 0, n)
+                                        }
+                                    }
+                                    hasDocXml = true
+                                }
+                                name == "word/_rels/document.xml.rels" -> {
+                                    parseRels(zip.readBytes(), relsMap)
+                                }
+                                name == "docProps/core.xml" -> {
+                                    val (t, m) = parseCoreProps(zip.readBytes())
+                                    coreTitle = t
+                                    metadata = m
+                                }
+                                name == "word/header1.xml" -> headerText = extractPlainTextFromXml(zip.readBytes())
+                                name == "word/footer1.xml" -> footerText = extractPlainTextFromXml(zip.readBytes())
+                                name.startsWith("word/media/") -> {
+                                    // Stream embedded image straight to disk — zero RAM spike!
+                                    val relTarget = name.removePrefix("word/")
+                                    val ext = relTarget.substringAfterLast('.', "png")
+                                    savedMediaFiles[relTarget] = ImageHelper.saveMediaStream(context, zip, ext)
+                                }
                             }
                         }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
                     }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
                 }
-            }
 
-            val savedMediaFiles = mutableMapOf<String, String>()
-            for ((relTarget, bytes) in mediaBytesMap) {
-                val ext = relTarget.substringAfterLast('.', "png")
-                savedMediaFiles[relTarget] = ImageHelper.saveRawMediaBytes(context, bytes, ext)
-            }
+                val (parsedBlocks, sect) = if (hasDocXml && tmpDocXml.exists()) {
+                    parseDocumentXmlStream(tmpDocXml, relsMap, savedMediaFiles)
+                } else {
+                    listOf<DocBlock>(DocBlock.Paragraph()) to ParsedSectionSetup()
+                }
 
-            val xmlBytes = documentXmlBytes
-            val parsed = if (xmlBytes != null) {
-                parseDocumentXml(xmlBytes, relsMap, savedMediaFiles)
-            } else {
-                listOf(DocBlock.Paragraph())
+                val setup = buildPageSetupFromSection(sect, headerText, footerText)
+                val cleanFallback = fallbackTitle.removeSuffix(".docx").ifBlank { "Imported" }
+                WordDocument(
+                    title = coreTitle?.takeIf { it.isNotBlank() } ?: cleanFallback,
+                    blocks = parsedBlocks.ifEmpty { listOf(DocBlock.Paragraph()) },
+                    pageSetup = setup,
+                    metadata = metadata,
+                )
+            } finally {
+                tmpDocXml.delete()
             }
-
-            WordDocument(
-                title = fallbackTitle.removeSuffix(".docx").ifBlank { "Imported" },
-                blocks = parsed.ifEmpty { listOf(DocBlock.Paragraph()) },
-            )
         }
+
+    private fun buildPageSetupFromSection(sect: ParsedSectionSetup, header: String, footer: String): PageSetup {
+        val base = PageSetup(headerText = header, footerText = footer, mirrorMargins = sect.mirrorMargins)
+        val w = sect.widthPt ?: return base
+        val h = sect.heightPt ?: return base
+        val matched = PageSizePreset.entries.firstOrNull {
+            (kotlin.math.abs(it.widthPt - w) < 12 && kotlin.math.abs(it.heightPt - h) < 12) ||
+                (kotlin.math.abs(it.widthPt - h) < 12 && kotlin.math.abs(it.heightPt - w) < 12)
+        }
+        val useCustomM = sect.mTop != null || sect.mBottom != null || sect.mLeft != null || sect.mRight != null
+        return base.copy(
+            pageSize = matched ?: PageSizePreset.A4,
+            useCustomSize = matched == null,
+            customWidthPt = if (sect.orientation == PageOrientation.LANDSCAPE) h else w,
+            customHeightPt = if (sect.orientation == PageOrientation.LANDSCAPE) w else h,
+            orientation = sect.orientation,
+            useCustomMargins = useCustomM,
+            marginTopPt = sect.mTop?.coerceIn(14f, 144f) ?: 54f,
+            marginBottomPt = sect.mBottom?.coerceIn(14f, 144f) ?: 54f,
+            marginLeftPt = sect.mLeft?.coerceIn(14f, 144f) ?: 54f,
+            marginRightPt = sect.mRight?.coerceIn(14f, 144f) ?: 54f,
+        )
+    }
 
     private fun writeEntry(zip: ZipOutputStream, path: String, content: String) {
         zip.putNextEntry(ZipEntry(path))
@@ -134,7 +211,16 @@ object DocxEngine {
         zip.closeEntry()
     }
 
-    private fun buildContentTypesXml(media: List<MediaEntry>, setup: PageSetup): String = buildString {
+    private fun buildCorePropsXml(doc: WordDocument): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
+  <dc:title>${esc(doc.title)}</dc:title>
+  <dc:creator>${esc(doc.metadata.author)}</dc:creator>
+  <dc:subject>${esc(doc.metadata.subject)}</dc:subject>
+  <cp:keywords>${esc(doc.metadata.keywords)}</cp:keywords>
+  <cp:category>${esc(doc.metadata.category)}</cp:category>
+</cp:coreProperties>"""
+
+    private fun buildContentTypesXml(media: List<MediaEntry>, setup: PageSetup, hasEvenHdr: Boolean, hasEvenFtr: Boolean): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
         append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
@@ -144,14 +230,21 @@ object DocxEngine {
             append("""<Default Extension="jpg" ContentType="image/jpeg"/>""")
             append("""<Default Extension="jpeg" ContentType="image/jpeg"/>""")
         }
+        append("""<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>""")
         append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""")
         append("""<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>""")
         append("""<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>""")
         if (setup.headerText.isNotBlank()) {
             append("""<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>""")
         }
+        if (hasEvenHdr) {
+            append("""<Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>""")
+        }
         if (setup.footerText.isNotBlank() || setup.showPageNumbers) {
             append("""<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>""")
+        }
+        if (hasEvenFtr) {
+            append("""<Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>""")
         }
         append("""</Types>""")
     }
@@ -159,19 +252,18 @@ object DocxEngine {
     private fun buildRootRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rIdCore" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
 </Relationships>"""
 
-    private fun buildDocumentRelsXml(media: List<MediaEntry>, setup: PageSetup): String = buildString {
+    private fun buildDocumentRelsXml(media: List<MediaEntry>, setup: PageSetup, hasEvenHdr: Boolean, hasEvenFtr: Boolean): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
         append("""<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
         append("""<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>""")
-        if (setup.headerText.isNotBlank()) {
-            append("""<Relationship Id="rIdHdr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>""")
-        }
-        if (setup.footerText.isNotBlank() || setup.showPageNumbers) {
-            append("""<Relationship Id="rIdFtr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>""")
-        }
+        if (setup.headerText.isNotBlank()) append("""<Relationship Id="rIdHdr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>""")
+        if (hasEvenHdr) append("""<Relationship Id="rIdHdr2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/>""")
+        if (setup.footerText.isNotBlank() || setup.showPageNumbers) append("""<Relationship Id="rIdFtr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>""")
+        if (hasEvenFtr) append("""<Relationship Id="rIdFtr2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/>""")
         for (m in media) {
             append("""<Relationship Id="${m.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${m.zipName}"/>""")
         }
@@ -201,9 +293,10 @@ object DocxEngine {
   <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
 </w:numbering>"""
 
-    private fun buildHeaderFooterXml(text: String, addPageNum: Boolean = false): String = buildString {
+    private fun buildHeaderFooterXml(isHeader: Boolean, text: String, addPageNum: Boolean = false): String = buildString {
+        val tag = if (isHeader) "w:hdr" else "w:ftr"
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-        append("""<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""")
+        append("""<$tag xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""")
         append("""<w:p><w:pPr><w:jc w:val="center"/></w:pPr>""")
         if (text.isNotBlank()) {
             append("""<w:r><w:rPr><w:color w:val="6B7280"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${esc(text)}${if (addPageNum) "  —  " else ""}</w:t></w:r>""")
@@ -213,10 +306,10 @@ object DocxEngine {
             append("""<w:r><w:rPr><w:color w:val="6B7280"/><w:sz w:val="18"/></w:rPr><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>""")
             append("""<w:r><w:rPr><w:color w:val="6B7280"/><w:sz w:val="18"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>""")
         }
-        append("""</w:p></w:ftr>""")
+        append("""</w:p></$tag>""")
     }
 
-    private fun buildDocumentXml(doc: WordDocument, imageRelMap: Map<String, String>): String = buildString {
+    private fun buildDocumentXml(doc: WordDocument, imageRelMap: Map<String, String>, hasEvenHdr: Boolean, hasEvenFtr: Boolean): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" """)
         append("""xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" """)
@@ -238,7 +331,7 @@ object DocxEngine {
                     val sz = if (block.style == DividerStyle.THICK) "18" else "6"
                     append("""<w:p><w:pPr><w:pBdr><w:bottom w:val="$borderVal" w:sz="$sz" w:space="1" w:color="9AA5B4"/></w:pBdr></w:pPr></w:p>""")
                 }
-                is DocBlock.PageBreak -> {
+                is DocBlock.PageBreak, is DocBlock.SectionBreak -> {
                     append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>""")
                 }
                 is DocBlock.CoverPage -> {
@@ -246,6 +339,30 @@ object DocxEngine {
                     if (block.subtitle.isNotBlank()) appendParagraphXml(this, DocBlock.Paragraph(text = block.subtitle, kind = ParagraphKind.SUBTITLE, align = DocAlign.CENTER))
                     if (block.author.isNotBlank()) appendParagraphXml(this, DocBlock.Paragraph(text = block.author, align = DocAlign.CENTER))
                     if (block.dateText.isNotBlank()) appendParagraphXml(this, DocBlock.Paragraph(text = block.dateText, align = DocAlign.CENTER))
+                }
+                is DocBlock.WordArt -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.text, kind = ParagraphKind.TITLE, align = DocAlign.CENTER, defaultFontSizeSp = block.fontSizeSp))
+                }
+                is DocBlock.FormField -> {
+                    val line = when (block.fieldType) {
+                        "CHECKBOX" -> "☐ ${block.label}" + if (block.options.isNotEmpty()) "  " + block.options.joinToString("   ") { "☐ $it" } else ""
+                        "CHOICE" -> "${block.label}: [ ${block.options.joinToString(" / ")} ]"
+                        "SIGNATURE_DATE" -> "${block.label}: _______________________     Date: ____________"
+                        else -> "${block.label}: ${block.value.ifBlank { "____________________________" }}"
+                    }
+                    appendParagraphXml(this, DocBlock.Paragraph(text = line))
+                }
+                is DocBlock.McqGroup -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.question, kind = ParagraphKind.HEADING_3))
+                    val labels = if (block.bengaliLabels) listOf("ক", "খ", "গ", "ঘ", "ঙ", "চ") else listOf("A", "B", "C", "D", "E", "F")
+                    val optsLine = block.options.mapIndexed { i, opt -> "${labels.getOrElse(i) { "${i + 1}" }}) $opt" }.joinToString("     ")
+                    appendParagraphXml(this, DocBlock.Paragraph(text = optsLine))
+                }
+                is DocBlock.CrossRef -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = "${block.prefix} ${block.label}", kind = ParagraphKind.CALLOUT))
+                }
+                is DocBlock.IndexBlock -> {
+                    appendParagraphXml(this, DocBlock.Paragraph(text = block.title, kind = ParagraphKind.HEADING_2))
                 }
                 is DocBlock.Equation -> {
                     appendParagraphXml(this, DocBlock.Paragraph(text = block.formula + if (block.label.isNotBlank()) "   ${block.label}" else "", align = DocAlign.CENTER))
@@ -277,21 +394,17 @@ object DocxEngine {
             }
         }
 
-        // Section properties (page size, orientation, margins, header/footer refs)
         val setup = doc.pageSetup
-        val wPt = if (setup.orientation == PageOrientation.LANDSCAPE) setup.pageSize.heightPt else setup.pageSize.widthPt
-        val hPt = if (setup.orientation == PageOrientation.LANDSCAPE) setup.pageSize.widthPt else setup.pageSize.heightPt
-        val mTwips = (setup.margins.pt * 20f).toInt()
+        val wPt = setup.effWidthPt()
+        val hPt = setup.effHeightPt()
         append("<w:sectPr>")
-        if (setup.headerText.isNotBlank()) {
-            append("""<w:headerReference w:type="default" r:id="rIdHdr1"/>""")
-        }
-        if (setup.footerText.isNotBlank() || setup.showPageNumbers) {
-            append("""<w:footerReference w:type="default" r:id="rIdFtr1"/>""")
-        }
+        if (setup.headerText.isNotBlank()) append("""<w:headerReference w:type="default" r:id="rIdHdr1"/>""")
+        if (hasEvenHdr) append("""<w:headerReference w:type="even" r:id="rIdHdr2"/>""")
+        if (setup.footerText.isNotBlank() || setup.showPageNumbers) append("""<w:footerReference w:type="default" r:id="rIdFtr1"/>""")
+        if (hasEvenFtr) append("""<w:footerReference w:type="even" r:id="rIdFtr2"/>""")
         val orientAttr = if (setup.orientation == PageOrientation.LANDSCAPE) """ w:orient="landscape"""" else ""
         append("""<w:pgSz w:w="${wPt * 20}" w:h="${hPt * 20}"$orientAttr/>""")
-        append("""<w:pgMar w:top="$mTwips" w:right="$mTwips" w:bottom="$mTwips" w:left="$mTwips" w:header="560" w:footer="560" w:gutter="0"/>""")
+        append("""<w:pgMar w:top="${(setup.effTopPt() * 20).toInt()}" w:right="${(setup.effRightPt() * 20).toInt()}" w:bottom="${(setup.effBottomPt() * 20).toInt()}" w:left="${(setup.effLeftPt() * 20).toInt()}" w:header="560" w:footer="560" w:gutter="0"/>""")
         append("</w:sectPr>")
 
         append("</w:body></w:document>")
@@ -313,9 +426,7 @@ object DocxEngine {
         when (p.listType) {
             ListType.BULLET -> sb.append("""<w:numPr><w:ilvl w:val="${p.indentLevel}"/><w:numId w:val="1"/></w:numPr>""")
             ListType.NUMBERED -> sb.append("""<w:numPr><w:ilvl w:val="${p.indentLevel}"/><w:numId w:val="2"/></w:numPr>""")
-            else -> if (p.indentLevel > 0) {
-                sb.append("""<w:ind w:left="${p.indentLevel * 480}"/>""")
-            }
+            else -> if (p.indentLevel > 0) sb.append("""<w:ind w:left="${p.indentLevel * 480}"/>""")
         }
 
         val jc = when (p.align) {
@@ -326,15 +437,12 @@ object DocxEngine {
         }
         sb.append("""<w:jc w:val="$jc"/>""")
         val lineVal = (p.lineSpacingMultiplier * 240f).toInt()
-        sb.append("""<w:spacing w:after="${(p.spaceAfterDp * 20).toInt()}" w:line="$lineVal" w:lineRule="auto"/>""")
-        if (p.shadingColorArgb != null) {
-            sb.append("""<w:shd w:val="clear" w:color="auto" w:fill="${hexRgb(p.shadingColorArgb)}"/>""")
-        }
+        sb.append("""<w:spacing w:before="${(p.spaceBeforeDp * 20).toInt()}" w:after="${(p.spaceAfterDp * 20).toInt()}" w:line="$lineVal" w:lineRule="auto"/>""")
+        if (p.shadingColorArgb != null) sb.append("""<w:shd w:val="clear" w:color="auto" w:fill="${hexRgb(p.shadingColorArgb)}"/>""")
         sb.append("</w:pPr>")
 
         if (p.listType == ListType.CHECKLIST) {
-            val marker = if (p.isChecked) "☑ " else "☐ "
-            sb.append("""<w:r><w:t xml:space="preserve">$marker</w:t></w:r>""")
+            sb.append("""<w:r><w:t xml:space="preserve">${if (p.isChecked) "☑ " else "☐ "}</w:t></w:r>""")
         }
 
         val text = p.text
@@ -346,31 +454,22 @@ object DocxEngine {
             }
             val pts = boundaries.toList()
             for (i in 0 until pts.size - 1) {
-                val a = pts[i]
-                val b = pts[i + 1]
+                val a = pts[i]; val b = pts[i + 1]
                 if (b <= a) continue
-                val segment = text.substring(a, b)
                 val merged = mergeStyles(p.spans.filter { it.start <= a && it.end >= b }.map { it.style })
-                appendRunXml(sb, segment, merged, p.defaultFontFamily, p.defaultFontSizeSp)
+                appendRunXml(sb, text.substring(a, b), merged, p.defaultFontFamily, p.defaultFontSizeSp)
             }
         }
         sb.append("</w:p>")
     }
 
-    private fun appendRunXml(
-        sb: StringBuilder,
-        segment: String,
-        style: InlineStyle,
-        defaultFont: String,
-        defaultSizeSp: Float,
-    ) {
-        val parts = segment.split('\n')
-        parts.forEachIndexed { idx, line ->
+    private fun appendRunXml(sb: StringBuilder, segment: String, style: InlineStyle, defaultFont: String, defaultSizeSp: Float) {
+        segment.split('\n').forEachIndexed { idx, line ->
             if (idx > 0) sb.append("<w:r><w:br/></w:r>")
             if (line.isNotEmpty()) {
                 sb.append("<w:r><w:rPr>")
                 val ff = style.fontFamily ?: defaultFont
-                sb.append("""<w:rFonts w:ascii="${esc(ff)}" w:hAnsi="${esc(ff)}"/>""")
+                sb.append("""<w:rFonts w:ascii="${esc(ff)}" w:hAnsi="${esc(ff)}" w:cs="${esc(ff)}"/>""")
                 if (style.bold) sb.append("<w:b/>")
                 if (style.italic) sb.append("<w:i/>")
                 if (style.underline) sb.append("""<w:u w:val="single"/>""")
@@ -391,36 +490,48 @@ object DocxEngine {
 
     private fun appendTableXml(sb: StringBuilder, tbl: DocBlock.Table) {
         sb.append("""<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>""")
-        val color = if (tbl.stylePreset == TableStylePreset.MINIMAL) "D1D5DB" else "9AA5B4"
+        val color = if (tbl.stylePreset == TableStylePreset.MINIMAL || tbl.borderStyle == TableBorderStyle.HORIZONTAL) "D1D5DB" else "9AA5B4"
         for (edge in listOf("top", "left", "bottom", "right", "insideH", "insideV")) {
-            val v = if (tbl.stylePreset == TableStylePreset.MINIMAL && (edge == "left" || edge == "right" || edge == "insideV")) "none" else "single"
+            val v = when (tbl.borderStyle) {
+                TableBorderStyle.NONE -> "none"
+                TableBorderStyle.OUTER_BOX -> if (edge.startsWith("inside")) "none" else "single"
+                TableBorderStyle.HORIZONTAL, TableBorderStyle.MINIMAL -> if (edge == "left" || edge == "right" || edge == "insideV") "none" else "single"
+                TableBorderStyle.FULL_GRID -> if (tbl.stylePreset == TableStylePreset.MINIMAL && (edge == "left" || edge == "right" || edge == "insideV")) "none" else "single"
+            }
             sb.append("""<w:$edge w:val="$v" w:sz="4" w:space="0" w:color="$color"/>""")
         }
         sb.append("</w:tblBorders></w:tblPr>")
 
         tbl.rows.forEachIndexed { rIdx, row ->
             sb.append("<w:tr>")
+            if (tbl.hasHeaderRow && rIdx == 0 && tbl.repeatHeaderRow) {
+                sb.append("<w:trPr><w:tblHeader/></w:trPr>")
+            }
             val isHdr = tbl.hasHeaderRow && rIdx == 0
             for (cell in row) {
                 sb.append("<w:tc><w:tcPr>")
-                if (isHdr && tbl.stylePreset == TableStylePreset.BLUE_HEADER) {
-                    sb.append("""<w:shd w:val="clear" w:color="auto" w:fill="2B579A"/>""")
-                } else if (tbl.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1) {
-                    sb.append("""<w:shd w:val="clear" w:color="auto" w:fill="EEF2F7"/>""")
+                if (cell.colSpan > 1) sb.append("""<w:gridSpan w:val="${cell.colSpan}"/>""")
+                val fill = when {
+                    cell.bgColorArgb != null -> hexRgb(cell.bgColorArgb)
+                    isHdr && tbl.stylePreset == TableStylePreset.BLUE_HEADER -> "2B579A"
+                    isHdr && tbl.stylePreset == TableStylePreset.DARK_SLATE -> "253042"
+                    tbl.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1 -> "EEF2F7"
+                    else -> null
                 }
+                if (fill != null) sb.append("""<w:shd w:val="clear" w:color="auto" w:fill="$fill"/>""")
                 sb.append("</w:tcPr><w:p><w:pPr>")
                 val jc = when (cell.align) {
-                    DocAlign.CENTER -> "center"
-                    DocAlign.RIGHT -> "right"
-                    DocAlign.JUSTIFY -> "both"
-                    DocAlign.LEFT -> "left"
+                    DocAlign.CENTER -> "center"; DocAlign.RIGHT -> "right"; DocAlign.JUSTIFY -> "both"; DocAlign.LEFT -> "left"
                 }
                 sb.append("""<w:jc w:val="$jc"/></w:pPr>""")
                 sb.append("<w:r><w:rPr>")
                 if (cell.bold || isHdr) sb.append("<w:b/>")
-                if (isHdr && tbl.stylePreset == TableStylePreset.BLUE_HEADER) {
-                    sb.append("""<w:color w:val="FFFFFF"/>""")
+                val tc = when {
+                    cell.textColorArgb != null -> hexRgb(cell.textColorArgb)
+                    isHdr && (tbl.stylePreset == TableStylePreset.BLUE_HEADER || tbl.stylePreset == TableStylePreset.DARK_SLATE) -> "FFFFFF"
+                    else -> null
                 }
+                if (tc != null) sb.append("""<w:color w:val="$tc"/>""")
                 sb.append("""</w:rPr><w:t xml:space="preserve">${esc(cell.text)}</w:t></w:r></w:p></w:tc>""")
             }
             sb.append("</w:tr>")
@@ -455,216 +566,327 @@ object DocxEngine {
                 if (event == XmlPullParser.START_TAG && parser.name.endsWith("Relationship")) {
                     val id = parser.getAttributeValue(null, "Id")
                     val target = parser.getAttributeValue(null, "Target")?.trimStart('/')
-                    if (!id.isNullOrBlank() && !target.isNullOrBlank()) {
-                        out[id] = target.removePrefix("word/")
-                    }
+                    if (!id.isNullOrBlank() && !target.isNullOrBlank()) out[id] = target.removePrefix("word/")
                 }
                 event = parser.next()
             }
         }
     }
 
-    private fun parseDocumentXml(
-        bytes: ByteArray,
-        relsMap: Map<String, String>,
-        savedMediaFiles: Map<String, String>,
-    ): List<DocBlock> {
-        val blocks = mutableListOf<DocBlock>()
+    private fun parseCoreProps(bytes: ByteArray): Pair<String?, DocumentMetadata> {
+        var title: String? = null
+        var author = ""; var subject = ""; var keywords = ""; var category = ""
+        runCatching {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(bytes.inputStream(), "UTF-8")
+            var tag = ""
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> tag = localName(parser.name)
+                    XmlPullParser.TEXT -> {
+                        val txt = parser.text?.trim().orEmpty()
+                        if (txt.isNotEmpty()) when (tag) {
+                            "title" -> title = txt
+                            "creator" -> author = txt
+                            "subject" -> subject = txt
+                            "keywords" -> keywords = txt
+                            "category" -> category = txt
+                        }
+                    }
+                    XmlPullParser.END_TAG -> tag = ""
+                }
+                event = parser.next()
+            }
+        }
+        return title to DocumentMetadata(author = author, subject = subject, keywords = keywords, category = category)
+    }
+
+    private fun extractPlainTextFromXml(bytes: ByteArray): String = runCatching {
+        val sb = StringBuilder()
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(bytes.inputStream(), "UTF-8")
-
-        var inParagraph = false
-        var inTable = false
-        var inCell = false
-        var inRunProps = false
-        var inText = false
-
-        val pText = StringBuilder()
-        val pSpans = mutableListOf<TextSpanRange>()
-        var pKind = ParagraphKind.NORMAL
-        var pAlign = DocAlign.LEFT
-        var pList = ListType.NONE
-        var pIndent = 0
-        var runBold = false
-        var runItalic = false
-        var runUnderline = false
-        var runStrike = false
-        var runColor: Int? = null
-        var runSizeSp: Float? = null
-
-        val tableRows = mutableListOf<MutableList<TableCellData>>()
-        var currentRow = mutableListOf<TableCellData>()
-        val cellText = StringBuilder()
-        var cellBold = false
-
+        var inT = false
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
-                XmlPullParser.START_TAG -> {
-                    val tag = localName(parser.name)
-                    when (tag) {
-                        "tbl" -> {
-                            inTable = true
-                            tableRows.clear()
-                        }
-                        "tr" -> if (inTable) currentRow = mutableListOf()
-                        "tc" -> if (inTable) {
-                            inCell = true
-                            cellText.clear()
-                            cellBold = false
-                        }
-                        "p" -> if (!inTable) {
-                            inParagraph = true
-                            pText.clear()
-                            pSpans.clear()
-                            pKind = ParagraphKind.NORMAL
-                            pAlign = DocAlign.LEFT
-                            pList = ListType.NONE
-                            pIndent = 0
-                        } else if (inCell && cellText.isNotEmpty()) {
-                            cellText.append('\n')
-                        }
-                        "pStyle" -> if (inParagraph) {
-                            val v = parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val") ?: ""
-                            pKind = when {
-                                v.equals("Title", true) -> ParagraphKind.TITLE
-                                v.equals("Subtitle", true) -> ParagraphKind.SUBTITLE
-                                v.contains("Heading1", true) || v.equals("heading 1", true) -> ParagraphKind.HEADING_1
-                                v.contains("Heading2", true) || v.equals("heading 2", true) -> ParagraphKind.HEADING_2
-                                v.contains("Heading3", true) || v.equals("heading 3", true) -> ParagraphKind.HEADING_3
-                                v.contains("Quote", true) -> ParagraphKind.QUOTE
-                                else -> ParagraphKind.NORMAL
-                            }
-                        }
-                        "jc" -> if (inParagraph) {
-                            val v = parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val") ?: ""
-                            pAlign = when (v.lowercase()) {
-                                "center" -> DocAlign.CENTER
-                                "right", "end" -> DocAlign.RIGHT
-                                "both", "distribute" -> DocAlign.JUSTIFY
-                                else -> DocAlign.LEFT
-                            }
-                        }
-                        "numId" -> if (inParagraph) {
-                            val v = parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val") ?: "1"
-                            pList = if (v == "2") ListType.NUMBERED else ListType.BULLET
-                        }
-                        "ilvl" -> if (inParagraph) {
-                            pIndent = (parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val"))?.toIntOrNull()?.coerceIn(0, 5) ?: 0
-                        }
-                        "rPr" -> {
-                            inRunProps = true
-                            runBold = false
-                            runItalic = false
-                            runUnderline = false
-                            runStrike = false
-                            runColor = null
-                            runSizeSp = null
-                        }
-                        "b" -> if (inRunProps) {
-                            val v = parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val")
-                            runBold = v != "0" && v != "false"
-                            if (inCell && runBold) cellBold = true
-                        }
-                        "i" -> if (inRunProps) runItalic = true
-                        "u" -> if (inRunProps) runUnderline = true
-                        "strike" -> if (inRunProps) runStrike = true
-                        "color" -> if (inRunProps) {
-                            val hex = (parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val"))?.removePrefix("#")
-                            if (hex != null && hex.length == 6 && !hex.equals("auto", true)) {
-                                runColor = runCatching { (0xFF000000.toInt() or hex.toInt(16)) }.getOrNull()
-                            }
-                        }
-                        "sz" -> if (inRunProps) {
-                            val halfPts = (parser.getAttributeValue(null, "w:val") ?: parser.getAttributeValue(null, "val"))?.toFloatOrNull()
-                            if (halfPts != null && halfPts > 0f) runSizeSp = (halfPts / 2f).coerceIn(8f, 72f)
-                        }
-                        "t" -> inText = true
-                        "br" -> {
-                            val brType = parser.getAttributeValue(null, "w:type") ?: parser.getAttributeValue(null, "type")
-                            if (brType == "page" && !inTable) {
-                                blocks.add(DocBlock.PageBreak())
-                            } else if (inCell) {
-                                cellText.append('\n')
-                            } else if (inParagraph) {
-                                pText.append('\n')
-                            }
-                        }
-                        "blip" -> if (!inTable) {
-                            val rId = parser.getAttributeValue(null, "r:embed") ?: parser.getAttributeValue(null, "embed")
-                            val target = rId?.let { relsMap[it] }
-                            val localFile = target?.let { savedMediaFiles[it] }
-                            if (localFile != null) {
-                                blocks.add(DocBlock.Image(fileName = localFile))
-                            }
-                        }
-                    }
-                }
-
-                XmlPullParser.TEXT -> if (inText) {
-                    val txt = parser.text ?: ""
-                    if (txt.isNotEmpty()) {
-                        if (inCell) {
-                            cellText.append(txt)
-                        } else if (inParagraph) {
-                            val start = pText.length
-                            pText.append(txt)
-                            val st = InlineStyle(
-                                bold = runBold,
-                                italic = runItalic,
-                                underline = runUnderline,
-                                strikethrough = runStrike,
-                                colorArgb = runColor,
-                                fontSizeSp = runSizeSp,
-                            )
-                            if (!st.isEmpty()) {
-                                pSpans.add(TextSpanRange(start, pText.length, st))
-                            }
-                        }
-                    }
-                }
-
-                XmlPullParser.END_TAG -> {
-                    val tag = localName(parser.name)
-                    when (tag) {
-                        "t" -> inText = false
-                        "rPr" -> inRunProps = false
-                        "tc" -> if (inTable && inCell) {
-                            inCell = false
-                            currentRow.add(TableCellData(text = cellText.toString().trim(), bold = cellBold))
-                        }
-                        "tr" -> if (inTable) {
-                            if (currentRow.isNotEmpty()) tableRows.add(currentRow)
-                        }
-                        "tbl" -> if (inTable) {
-                            inTable = false
-                            if (tableRows.isNotEmpty()) {
-                                blocks.add(DocBlock.Table(rows = tableRows.map { it.toList() }))
-                            }
-                        }
-                        "p" -> if (inParagraph) {
-                            inParagraph = false
-                            val str = pText.toString()
-                            blocks.add(
-                                DocBlock.Paragraph(
-                                    id = UUID.randomUUID().toString(),
-                                    text = str,
-                                    spans = pSpans.toList(),
-                                    kind = pKind,
-                                    align = pAlign,
-                                    listType = pList,
-                                    indentLevel = pIndent,
-                                    defaultFontSizeSp = pKind.defaultSizeSp,
-                                )
-                            )
-                        }
-                    }
-                }
+                XmlPullParser.START_TAG -> if (localName(parser.name) == "t") inT = true
+                XmlPullParser.TEXT -> if (inT) sb.append(parser.text ?: "")
+                XmlPullParser.END_TAG -> if (localName(parser.name) == "t") inT = false
             }
             event = parser.next()
         }
-        return blocks
+        sb.toString().trim()
+    }.getOrDefault("")
+
+    private fun parseDocumentXmlStream(
+        xmlFile: File,
+        relsMap: Map<String, String>,
+        savedMediaFiles: Map<String, String>,
+    ): Pair<List<DocBlock>, ParsedSectionSetup> {
+        val blocks = mutableListOf<DocBlock>()
+        var section = ParsedSectionSetup()
+        FileInputStream(xmlFile).buffered(BUF_SIZE).use { fis ->
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(fis, "UTF-8")
+
+            var inParagraph = false
+            var inTable = false
+            var inCell = false
+            var inCellProps = false
+            var inRunProps = false
+            var inText = false
+            var inDeleted = 0
+
+            val pText = StringBuilder()
+            val pSpans = mutableListOf<TextSpanRange>()
+            var pKind = ParagraphKind.NORMAL
+            var pAlign = DocAlign.LEFT
+            var pList = ListType.NONE
+            var pIndent = 0
+            var pShade: Int? = null
+            var pLineSpacing = 1.35f
+
+            var runBold = false; var runItalic = false; var runUnderline = false; var runStrike = false
+            var runSuper = false; var runSub = false
+            var runColor: Int? = null; var runHighlight: Int? = null
+            var runFont: String? = null; var runSizeSp: Float? = null
+
+            val tableRows = mutableListOf<MutableList<TableCellData>>()
+            var currentRow = mutableListOf<TableCellData>()
+            val cellText = StringBuilder()
+            var cellBold = false; var cellAlign = DocAlign.LEFT; var cellBg: Int? = null; var cellColSpan = 1
+            val pendingTableImages = mutableListOf<String>()
+
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = localName(parser.name)
+                        when (tag) {
+                            "del" -> inDeleted++
+                            "tbl" -> { inTable = true; tableRows.clear(); pendingTableImages.clear() }
+                            "tr" -> if (inTable) currentRow = mutableListOf()
+                            "tc" -> if (inTable) {
+                                inCell = true; cellText.clear(); cellBold = false
+                                cellAlign = DocAlign.LEFT; cellBg = null; cellColSpan = 1
+                            }
+                            "tcPr" -> if (inCell) inCellProps = true
+                            "gridSpan" -> if (inCellProps) {
+                                cellColSpan = (attr(parser, "val")?.toIntOrNull() ?: 1).coerceIn(1, 12)
+                            }
+                            "p" -> if (!inTable) {
+                                inParagraph = true; pText.clear(); pSpans.clear()
+                                pKind = ParagraphKind.NORMAL; pAlign = DocAlign.LEFT
+                                pList = ListType.NONE; pIndent = 0; pShade = null; pLineSpacing = 1.35f
+                            } else if (inCell && cellText.isNotEmpty()) {
+                                cellText.append('\n')
+                            }
+                            "pStyle" -> if (inParagraph) {
+                                val v = attr(parser, "val") ?: ""
+                                pKind = when {
+                                    v.equals("Title", true) -> ParagraphKind.TITLE
+                                    v.equals("Subtitle", true) -> ParagraphKind.SUBTITLE
+                                    v.contains("Heading1", true) || v.equals("heading 1", true) -> ParagraphKind.HEADING_1
+                                    v.contains("Heading2", true) || v.equals("heading 2", true) -> ParagraphKind.HEADING_2
+                                    v.contains("Heading3", true) || v.equals("heading 3", true) -> ParagraphKind.HEADING_3
+                                    v.contains("Quote", true) -> ParagraphKind.QUOTE
+                                    else -> ParagraphKind.NORMAL
+                                }
+                            }
+                            "jc" -> {
+                                val a = when ((attr(parser, "val") ?: "").lowercase()) {
+                                    "center" -> DocAlign.CENTER
+                                    "right", "end" -> DocAlign.RIGHT
+                                    "both", "distribute" -> DocAlign.JUSTIFY
+                                    else -> DocAlign.LEFT
+                                }
+                                if (inCell) cellAlign = a else if (inParagraph) pAlign = a
+                            }
+                            "spacing" -> if (inParagraph) {
+                                attr(parser, "line")?.toFloatOrNull()?.let { l ->
+                                    if (l in 180f..720f) pLineSpacing = (l / 240f).coerceIn(1.0f, 2.5f)
+                                }
+                            }
+                            "numId" -> if (inParagraph) {
+                                val v = attr(parser, "val") ?: "1"
+                                pList = if (v == "2") ListType.NUMBERED else ListType.BULLET
+                            }
+                            "ilvl" -> if (inParagraph) {
+                                pIndent = attr(parser, "val")?.toIntOrNull()?.coerceIn(0, 5) ?: 0
+                            }
+                            "rPr" -> {
+                                inRunProps = true; runBold = false; runItalic = false; runUnderline = false
+                                runStrike = false; runSuper = false; runSub = false
+                                runColor = null; runHighlight = null; runFont = null; runSizeSp = null
+                            }
+                            "rFonts" -> if (inRunProps) {
+                                runFont = attr(parser, "ascii") ?: attr(parser, "hAnsi") ?: attr(parser, "cs")
+                            }
+                            "b" -> if (inRunProps) {
+                                val v = attr(parser, "val")
+                                runBold = v != "0" && v != "false"
+                                if (inCell && runBold) cellBold = true
+                            }
+                            "i" -> if (inRunProps) {
+                                val v = attr(parser, "val")
+                                runItalic = v != "0" && v != "false"
+                            }
+                            "u" -> if (inRunProps) runUnderline = true
+                            "strike" -> if (inRunProps) runStrike = true
+                            "vertAlign" -> if (inRunProps) {
+                                when (attr(parser, "val")) {
+                                    "superscript" -> runSuper = true
+                                    "subscript" -> runSub = true
+                                }
+                            }
+                            "color" -> if (inRunProps) {
+                                val hex = attr(parser, "val")?.removePrefix("#")
+                                if (hex != null && hex.length == 6 && !hex.equals("auto", true)) {
+                                    runColor = runCatching { (0xFF000000.toInt() or hex.toInt(16)) }.getOrNull()
+                                }
+                            }
+                            "highlight" -> if (inRunProps) {
+                                runHighlight = highlightNameToArgb(attr(parser, "val"))
+                            }
+                            "shd" -> {
+                                val hex = attr(parser, "fill")?.removePrefix("#")
+                                val argb = if (hex != null && hex.length == 6 && !hex.equals("auto", true)) {
+                                    runCatching { (0xFF000000.toInt() or hex.toInt(16)) }.getOrNull()
+                                } else null
+                                if (argb != null) {
+                                    when {
+                                        inRunProps -> runHighlight = argb
+                                        inCellProps -> cellBg = argb
+                                        inParagraph -> pShade = argb
+                                    }
+                                }
+                            }
+                            "sz" -> if (inRunProps) {
+                                val halfPts = attr(parser, "val")?.toFloatOrNull()
+                                if (halfPts != null && halfPts > 0f) runSizeSp = (halfPts / 2f).coerceIn(8f, 72f)
+                            }
+                            "pgSz" -> {
+                                val wTwips = attr(parser, "w")?.toIntOrNull()
+                                val hTwips = attr(parser, "h")?.toIntOrNull()
+                                val ori = if (attr(parser, "orient").equals("landscape", true)) PageOrientation.LANDSCAPE else PageOrientation.PORTRAIT
+                                if (wTwips != null && hTwips != null) {
+                                    section = section.copy(widthPt = (wTwips / 20), heightPt = (hTwips / 20), orientation = ori)
+                                }
+                            }
+                            "pgMar" -> {
+                                section = section.copy(
+                                    mTop = attr(parser, "top")?.toFloatOrNull()?.div(20f),
+                                    mBottom = attr(parser, "bottom")?.toFloatOrNull()?.div(20f),
+                                    mLeft = attr(parser, "left")?.toFloatOrNull()?.div(20f),
+                                    mRight = attr(parser, "right")?.toFloatOrNull()?.div(20f),
+                                )
+                            }
+                            "mirrorMargins" -> section = section.copy(mirrorMargins = true)
+                            "t" -> if (inDeleted == 0) inText = true
+                            "br" -> {
+                                val brType = attr(parser, "type")
+                                if (brType == "page" && !inTable) blocks.add(DocBlock.PageBreak())
+                                else if (inCell) cellText.append('\n')
+                                else if (inParagraph) pText.append('\n')
+                            }
+                            "blip" -> {
+                                val rId = parser.getAttributeValue(null, "r:embed") ?: parser.getAttributeValue(null, "embed")
+                                val target = rId?.let { relsMap[it] }
+                                val localFile = target?.let { savedMediaFiles[it] }
+                                if (localFile != null) {
+                                    if (inTable) pendingTableImages.add(localFile)
+                                    else blocks.add(DocBlock.Image(fileName = localFile))
+                                }
+                            }
+                        }
+                    }
+
+                    XmlPullParser.TEXT -> if (inText && inDeleted == 0) {
+                        val txt = parser.text ?: ""
+                        if (txt.isNotEmpty()) {
+                            if (inCell) {
+                                cellText.append(txt)
+                            } else if (inParagraph) {
+                                val start = pText.length
+                                pText.append(txt)
+                                val st = InlineStyle(
+                                    bold = runBold, italic = runItalic, underline = runUnderline,
+                                    strikethrough = runStrike, superscript = runSuper, subscript = runSub,
+                                    colorArgb = runColor, highlightArgb = runHighlight,
+                                    fontFamily = runFont, fontSizeSp = runSizeSp,
+                                )
+                                if (!st.isEmpty()) pSpans.add(TextSpanRange(start, pText.length, st))
+                            }
+                        }
+                    }
+
+                    XmlPullParser.END_TAG -> {
+                        when (localName(parser.name)) {
+                            "del" -> inDeleted = (inDeleted - 1).coerceAtLeast(0)
+                            "t" -> inText = false
+                            "rPr" -> inRunProps = false
+                            "tcPr" -> inCellProps = false
+                            "tc" -> if (inTable && inCell) {
+                                inCell = false
+                                currentRow.add(
+                                    TableCellData(
+                                        text = cellText.toString().trim(),
+                                        bold = cellBold,
+                                        align = cellAlign,
+                                        bgColorArgb = cellBg,
+                                        colSpan = cellColSpan,
+                                    )
+                                )
+                            }
+                            "tr" -> if (inTable && currentRow.isNotEmpty()) tableRows.add(currentRow)
+                            "tbl" -> if (inTable) {
+                                inTable = false
+                                if (tableRows.isNotEmpty()) blocks.add(DocBlock.Table(rows = tableRows.map { it.toList() }))
+                                pendingTableImages.forEach { blocks.add(DocBlock.Image(fileName = it)) }
+                                pendingTableImages.clear()
+                            }
+                            "p" -> if (inParagraph) {
+                                inParagraph = false
+                                blocks.add(
+                                    DocBlock.Paragraph(
+                                        id = UUID.randomUUID().toString(),
+                                        text = pText.toString(),
+                                        spans = pSpans.toList(),
+                                        kind = pKind,
+                                        align = pAlign,
+                                        listType = pList,
+                                        indentLevel = pIndent,
+                                        lineSpacingMultiplier = pLineSpacing,
+                                        shadingColorArgb = pShade,
+                                        defaultFontSizeSp = pKind.defaultSizeSp,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        }
+        return blocks to section
+    }
+
+    private fun attr(p: XmlPullParser, local: String): String? =
+        p.getAttributeValue(null, "w:$local") ?: p.getAttributeValue(null, local)
+
+    private fun highlightNameToArgb(name: String?): Int? = when (name?.lowercase()) {
+        "yellow" -> 0x99FFF176.toInt()
+        "green" -> 0x88A5D6A7.toInt()
+        "cyan" -> 0x8880DEEA.toInt()
+        "magenta" -> 0x88F48FB1.toInt()
+        "blue" -> 0x8890CAF9.toInt()
+        "red" -> 0x88EF9A9A.toInt()
+        "lightgray", "lightGray" -> 0x88E0E0E0.toInt()
+        else -> null
     }
 
     private fun localName(raw: String): String = raw.substringAfter(':')
@@ -673,16 +895,11 @@ object DocxEngine {
         var r = InlineStyle()
         for (s in styles) {
             r = r.copy(
-                bold = r.bold || s.bold,
-                italic = r.italic || s.italic,
-                underline = r.underline || s.underline,
-                strikethrough = r.strikethrough || s.strikethrough,
-                superscript = r.superscript || s.superscript,
-                subscript = r.subscript || s.subscript,
-                colorArgb = s.colorArgb ?: r.colorArgb,
-                highlightArgb = s.highlightArgb ?: r.highlightArgb,
-                fontFamily = s.fontFamily ?: r.fontFamily,
-                fontSizeSp = s.fontSizeSp ?: r.fontSizeSp,
+                bold = r.bold || s.bold, italic = r.italic || s.italic,
+                underline = r.underline || s.underline, strikethrough = r.strikethrough || s.strikethrough,
+                superscript = r.superscript || s.superscript, subscript = r.subscript || s.subscript,
+                colorArgb = s.colorArgb ?: r.colorArgb, highlightArgb = s.highlightArgb ?: r.highlightArgb,
+                fontFamily = s.fontFamily ?: r.fontFamily, fontSizeSp = s.fontSizeSp ?: r.fontSizeSp,
                 linkUrl = s.linkUrl ?: r.linkUrl,
             )
         }
@@ -694,12 +911,8 @@ object DocxEngine {
     private fun esc(s: String): String = buildString(s.length) {
         for (ch in s) {
             when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                else -> append(ch)
+                '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;")
+                '"' -> append("&quot;"); '\'' -> append("&apos;"); else -> append(ch)
             }
         }
     }

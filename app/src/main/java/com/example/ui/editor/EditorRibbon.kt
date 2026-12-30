@@ -193,6 +193,10 @@ fun WordRibbonContainer(
     onOpenOutline: () -> Unit,
     onOpenLayers: () -> Unit,
     onStartDictation: () -> Unit,
+    onOpenInsertStudio: () -> Unit = {},
+    onOpenThemes: () -> Unit = {},
+    onOpenWatermark: () -> Unit = {},
+    onOpenDocProperties: () -> Unit = {},
 ) {
     val activeStyle = state.activeStyle
     val activeP = state.activeParagraph
@@ -355,10 +359,11 @@ fun WordRibbonContainer(
                                 onOpenLink = onOpenLink,
                                 onOpenSymbols = onOpenSymbols,
                                 onOpenComments = onOpenComments,
+                                onOpenInsertStudio = onOpenInsertStudio,
                             )
                             RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers)
-                            RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout)
-                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation)
+                            RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout, onOpenThemes, onOpenWatermark)
+                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties)
                             RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline, onOpenLayers)
                         }
                     }
@@ -556,11 +561,15 @@ private fun InsertRibbonContent(
     onOpenLink: () -> Unit,
     onOpenSymbols: () -> Unit,
     onOpenComments: () -> Unit,
+    onOpenInsertStudio: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RibbonActionTile(Icons.Outlined.GridOn, "Insert Studio", Modifier.weight(1.6f), onOpenInsertStudio)
             RibbonActionTile(Icons.Outlined.InsertPageBreak, s.pageBreak, Modifier.weight(1f), viewModel::insertPageBreak)
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.TableChart, s.table, Modifier.weight(1f), onOpenTablePicker)
             RibbonActionTile(Icons.Outlined.Image, s.picture, Modifier.weight(1f), onPickImage)
         }
@@ -659,10 +668,16 @@ private fun LayoutRibbonContent(
     viewModel: EditorViewModel,
     onOpenHeaderFooter: () -> Unit,
     onOpenCustomLayout: () -> Unit,
+    onOpenThemes: () -> Unit = {},
+    onOpenWatermark: () -> Unit = {},
 ) {
     val setup = state.document.pageSetup
     val s = LocalUiStrings.current
 
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RibbonActionTile(Icons.Outlined.FormatPaint, "Themes", Modifier.weight(1f), onOpenThemes)
+        RibbonActionTile(Icons.Outlined.WbSunny, "Watermark", Modifier.weight(1f), onOpenWatermark)
+    }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         RibbonActionTile(Icons.Outlined.BorderOuter, "${s.margins} / ${s.pageBorder}", Modifier.weight(1f), onOpenCustomLayout)
         RibbonActionTile(Icons.Outlined.TextFields, s.headerFooter, Modifier.weight(1f), onOpenHeaderFooter)
@@ -733,6 +748,7 @@ private fun ReviewRibbonContent(
     onOpenHistory: () -> Unit,
     onOpenFootnotes: () -> Unit,
     onStartDictation: () -> Unit,
+    onOpenDocProperties: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     val mins = state.pomodoroSecondsLeft / 60
@@ -751,6 +767,9 @@ private fun ReviewRibbonContent(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.TrackChanges, if (state.document.trackChangesEnabled) s.trackOn else s.trackOff, Modifier.weight(1f), viewModel::toggleTrackChanges)
             RibbonActionTile(Icons.Outlined.BookmarkBorder, s.bookmarks, Modifier.weight(1f), onOpenFootnotes)
+            RibbonActionTile(Icons.Outlined.Article, "Doc Info", Modifier.weight(1f), onOpenDocProperties)
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.Timer, if (state.pomodoroRunning) "%02d:%02d".format(mins, secs) else s.timer, Modifier.weight(1f), viewModel::togglePomodoro)
         }
     }

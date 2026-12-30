@@ -11,8 +11,10 @@ import com.example.data.model.DividerStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.DocComment
+import com.example.data.model.DocumentMetadata
 import com.example.data.model.FootnoteItem
 import com.example.data.model.ImageFilterMode
+import com.example.data.model.ImageFrameStyle
 import com.example.data.model.InkStroke
 import com.example.data.model.InkTool
 import com.example.data.model.InlineStyle
@@ -32,9 +34,11 @@ import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
 import com.example.data.model.PdfPageTransform
 import com.example.data.model.StationeryStyle
+import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.TextSpanRange
+import com.example.data.model.WordArtStyle
 import com.example.data.model.WordDocument
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,6 +76,13 @@ object DocumentSerializer {
         root.put("wordGoal", doc.wordGoal)
         if (doc.pinHash != null) root.put("pinHash", doc.pinHash)
         if (doc.sourcePdfFile != null) root.put("sourcePdfFile", doc.sourcePdfFile)
+        val meta = doc.metadata
+        if (meta.author.isNotBlank() || meta.subject.isNotBlank() || meta.keywords.isNotBlank() || meta.category.isNotBlank() || meta.company.isNotBlank()) {
+            root.put("meta", JSONObject().apply {
+                put("a", meta.author); put("s", meta.subject); put("k", meta.keywords)
+                put("cat", meta.category); put("co", meta.company)
+            })
+        }
 
         val setup = doc.pageSetup
         root.put("pageSetup", JSONObject().apply {
@@ -100,6 +111,13 @@ object DocumentSerializer {
             put("watermark", setup.watermarkText)
             put("wmOp", setup.watermarkOpacity.toDouble())
             put("wmAng", setup.watermarkAngleDeg.toDouble())
+            put("wmCol", setup.watermarkColorArgb)
+            put("wmSc", setup.watermarkScale.toDouble())
+            put("diffOE", setup.differentOddEvenHeaders)
+            if (setup.evenHeaderText.isNotEmpty()) put("evenHdr", setup.evenHeaderText)
+            if (setup.evenFooterText.isNotEmpty()) put("evenFtr", setup.evenFooterText)
+            put("mirrorM", setup.mirrorMargins)
+            put("themeId", setup.themeId)
             put("ruler", setup.showRuler)
             put("grid", setup.showGridlines)
             put("lineNums", setup.showLineNumbers)
@@ -223,6 +241,8 @@ object DocumentSerializer {
         is DocBlock.Table -> JSONObject().apply {
             put("type", "tbl"); put("id", block.id); put("hdr", block.hasHeaderRow)
             put("preset", block.stylePreset.name)
+            put("bdrStyle", block.borderStyle.name)
+            put("repHdr", block.repeatHeaderRow)
             put("rows", JSONArray().apply {
                 block.rows.forEach { row ->
                     put(JSONArray().apply {
@@ -232,6 +252,8 @@ object DocumentSerializer {
                                 if (cell.bold) put("b", true)
                                 put("a", cell.align.name)
                                 if (cell.bgColorArgb != null) put("bg", cell.bgColorArgb)
+                                if (cell.textColorArgb != null) put("tc", cell.textColorArgb)
+                                if (cell.colSpan > 1) put("cs", cell.colSpan)
                             })
                         }
                     })
@@ -243,6 +265,8 @@ object DocumentSerializer {
             put("cap", block.caption); put("wf", block.widthFraction.toDouble())
             put("align", block.align.name); put("draw", block.isDrawing)
             put("bdr", block.hasBorder); put("flt", block.filterMode.name); put("rot", block.rotationDeg)
+            put("frame", block.frameStyle.name)
+            if (block.autoFigureNumber) put("afn", true)
         }
         is DocBlock.Divider -> JSONObject().apply { put("type", "div"); put("id", block.id); put("style", block.style.name) }
         is DocBlock.PageBreak -> JSONObject().apply { put("type", "pb"); put("id", block.id) }
@@ -281,6 +305,33 @@ object DocumentSerializer {
         is DocBlock.Bibliography -> JSONObject().apply {
             put("type", "bib"); put("id", block.id); put("title", block.title); put("st", block.style.name)
         }
+        is DocBlock.SectionBreak -> JSONObject().apply {
+            put("type", "secb"); put("id", block.id); put("lbl", block.label)
+            if (block.orientationOverride != null) put("ori", block.orientationOverride.name)
+            if (block.columnsOverride != null) put("cols", block.columnsOverride)
+        }
+        is DocBlock.WordArt -> JSONObject().apply {
+            put("type", "wa"); put("id", block.id); put("t", block.text)
+            put("st", block.style.name); put("ff", block.fontFamily); put("fs", block.fontSizeSp.toDouble())
+        }
+        is DocBlock.FormField -> JSONObject().apply {
+            put("type", "form"); put("id", block.id); put("lbl", block.label)
+            put("ft", block.fieldType); put("val", block.value)
+            if (block.options.isNotEmpty()) put("opts", JSONArray().apply { block.options.forEach { put(it) } })
+        }
+        is DocBlock.McqGroup -> JSONObject().apply {
+            put("type", "mcq"); put("id", block.id); put("q", block.question)
+            put("bn", block.bengaliLabels); put("tc", block.twoColumns)
+            if (block.answerIndex != null) put("ans", block.answerIndex)
+            put("opts", JSONArray().apply { block.options.forEach { put(it) } })
+        }
+        is DocBlock.IndexBlock -> JSONObject().apply {
+            put("type", "idx"); put("id", block.id); put("title", block.title)
+        }
+        is DocBlock.CrossRef -> JSONObject().apply {
+            put("type", "xref"); put("id", block.id); put("tid", block.targetBlockId)
+            put("lbl", block.label); put("pfx", block.prefix)
+        }
     }
 
     fun fromJson(root: JSONObject): WordDocument {
@@ -311,6 +362,13 @@ object DocumentSerializer {
             watermarkText = so.optString("watermark", ""),
             watermarkOpacity = so.optDouble("wmOp", 0.08).toFloat(),
             watermarkAngleDeg = so.optDouble("wmAng", -35.0).toFloat(),
+            watermarkColorArgb = so.optInt("wmCol", 0xFF2B579A.toInt()),
+            watermarkScale = so.optDouble("wmSc", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+            differentOddEvenHeaders = so.optBoolean("diffOE", false),
+            evenHeaderText = so.optString("evenHdr", ""),
+            evenFooterText = so.optString("evenFtr", ""),
+            mirrorMargins = so.optBoolean("mirrorM", false),
+            themeId = so.optString("themeId", "classic"),
             showRuler = so.optBoolean("ruler", false),
             showGridlines = so.optBoolean("grid", false),
             showLineNumbers = so.optBoolean("lineNums", false),
@@ -436,6 +494,15 @@ object DocumentSerializer {
             trackChangesEnabled = root.optBoolean("trackChanges", false),
             wordGoal = root.optInt("wordGoal", 0),
             pinHash = if (root.has("pinHash")) root.optString("pinHash") else null,
+            metadata = root.optJSONObject("meta")?.let { m ->
+                DocumentMetadata(
+                    author = m.optString("a", ""),
+                    subject = m.optString("s", ""),
+                    keywords = m.optString("k", ""),
+                    category = m.optString("cat", ""),
+                    company = m.optString("co", ""),
+                )
+            } ?: DocumentMetadata(),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
         )
@@ -493,16 +560,44 @@ object DocumentSerializer {
                     val row = mutableListOf<TableCellData>()
                     for (c in 0 until ca.length()) {
                         val cell = ca.optJSONObject(c)
-                        row.add(if (cell != null) TableCellData(cell.optString("t"), cell.optBoolean("b"), enumOrDefault(cell.optString("a"), DocAlign.LEFT), if (cell.has("bg")) cell.optInt("bg") else null) else TableCellData())
+                        row.add(
+                            if (cell != null) TableCellData(
+                                text = cell.optString("t"),
+                                bold = cell.optBoolean("b"),
+                                align = enumOrDefault(cell.optString("a"), DocAlign.LEFT),
+                                bgColorArgb = if (cell.has("bg")) cell.optInt("bg") else null,
+                                textColorArgb = if (cell.has("tc")) cell.optInt("tc") else null,
+                                colSpan = cell.optInt("cs", 1).coerceAtLeast(1),
+                            ) else TableCellData()
+                        )
                     }
                     if (row.isNotEmpty()) rows.add(row)
                 }
             }
-            if (rows.isEmpty()) null else DocBlock.Table(obj.optString("id", UUID.randomUUID().toString()), rows, obj.optBoolean("hdr", true), enumOrDefault(obj.optString("preset"), TableStylePreset.BLUE_HEADER))
+            if (rows.isEmpty()) null else DocBlock.Table(
+                id = obj.optString("id", UUID.randomUUID().toString()),
+                rows = rows,
+                hasHeaderRow = obj.optBoolean("hdr", true),
+                stylePreset = enumOrDefault(obj.optString("preset"), TableStylePreset.BLUE_HEADER),
+                borderStyle = enumOrDefault(obj.optString("bdrStyle"), TableBorderStyle.FULL_GRID),
+                repeatHeaderRow = obj.optBoolean("repHdr", true),
+            )
         }
         "img" -> {
             val f = obj.optString("file")
-            if (f.isBlank()) null else DocBlock.Image(obj.optString("id", UUID.randomUUID().toString()), f, obj.optString("cap"), obj.optDouble("wf", 0.9).toFloat().coerceIn(0.25f, 1.0f), enumOrDefault(obj.optString("align"), DocAlign.CENTER), obj.optBoolean("draw"), obj.optBoolean("bdr"), enumOrDefault(obj.optString("flt"), ImageFilterMode.ORIGINAL), obj.optInt("rot", 0))
+            if (f.isBlank()) null else DocBlock.Image(
+                id = obj.optString("id", UUID.randomUUID().toString()),
+                fileName = f,
+                caption = obj.optString("cap"),
+                widthFraction = obj.optDouble("wf", 0.9).toFloat().coerceIn(0.25f, 1.0f),
+                align = enumOrDefault(obj.optString("align"), DocAlign.CENTER),
+                isDrawing = obj.optBoolean("draw"),
+                hasBorder = obj.optBoolean("bdr"),
+                filterMode = enumOrDefault(obj.optString("flt"), ImageFilterMode.ORIGINAL),
+                rotationDeg = obj.optInt("rot", 0),
+                frameStyle = enumOrDefault(obj.optString("frame"), ImageFrameStyle.NONE),
+                autoFigureNumber = obj.optBoolean("afn", false),
+            )
         }
         "div" -> DocBlock.Divider(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("style"), DividerStyle.SOLID))
         "pb" -> DocBlock.PageBreak(obj.optString("id", UUID.randomUUID().toString()))
@@ -530,6 +625,49 @@ object DocumentSerializer {
         "toc" -> DocBlock.TableOfContents(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Table of Contents"))
         "lof" -> DocBlock.ListOfFigures(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Tables & Figures"))
         "bib" -> DocBlock.Bibliography(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "References"), enumOrDefault(obj.optString("st"), CitationStyle.APA))
+        "secb" -> DocBlock.SectionBreak(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            label = obj.optString("lbl", "Section Break (Next Page)"),
+            orientationOverride = if (obj.has("ori")) enumOrDefault(obj.optString("ori"), PageOrientation.PORTRAIT) else null,
+            columnsOverride = if (obj.has("cols")) obj.optInt("cols").coerceIn(1, 3) else null,
+        )
+        "wa" -> DocBlock.WordArt(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            text = obj.optString("t", "WordArt Heading"),
+            style = enumOrDefault(obj.optString("st"), WordArtStyle.GRADIENT_BLUE),
+            fontFamily = obj.optString("ff", "Inter"),
+            fontSizeSp = obj.optDouble("fs", 26.0).toFloat().coerceIn(14f, 64f),
+        )
+        "form" -> {
+            val opts = mutableListOf<String>()
+            obj.optJSONArray("opts")?.let { for (i in 0 until it.length()) opts.add(it.optString(i)) }
+            DocBlock.FormField(
+                id = obj.optString("id", UUID.randomUUID().toString()),
+                label = obj.optString("lbl", "Field"),
+                fieldType = obj.optString("ft", "LINE"),
+                options = opts,
+                value = obj.optString("val", ""),
+            )
+        }
+        "mcq" -> {
+            val opts = mutableListOf<String>()
+            obj.optJSONArray("opts")?.let { for (i in 0 until it.length()) opts.add(it.optString(i)) }
+            DocBlock.McqGroup(
+                id = obj.optString("id", UUID.randomUUID().toString()),
+                question = obj.optString("q", "Question?"),
+                options = opts.ifEmpty { listOf("Option 1", "Option 2", "Option 3", "Option 4") },
+                bengaliLabels = obj.optBoolean("bn", false),
+                twoColumns = obj.optBoolean("tc", true),
+                answerIndex = if (obj.has("ans")) obj.optInt("ans") else null,
+            )
+        }
+        "idx" -> DocBlock.IndexBlock(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Index (A–Z)"))
+        "xref" -> DocBlock.CrossRef(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            targetBlockId = obj.optString("tid", ""),
+            label = obj.optString("lbl", "Reference"),
+            prefix = obj.optString("pfx", "See"),
+        )
         else -> null
     }
 
