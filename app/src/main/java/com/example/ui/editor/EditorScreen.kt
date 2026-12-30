@@ -831,7 +831,7 @@ fun EditorScreen(
                                     }
                                     Box(
                                         modifier = Modifier.size(scaledPdfW, scaledPdfH),
-                                        contentAlignment = Alignment.TopStart,
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         Surface(
                                             color = Color.White,
@@ -841,7 +841,7 @@ fun EditorScreen(
                                                 .graphicsLayer {
                                                     scaleX = pdfScale
                                                     scaleY = pdfScale
-                                                    transformOrigin = TransformOrigin(0f, 0f)
+                                                    transformOrigin = TransformOrigin.Center
                                                 }
                                                 .shadow(3.dp, RoundedCornerShape(6.dp))
                                                 .clickable { viewModel.setActivePdfPageIndex(pageIdx) },
@@ -1012,7 +1012,7 @@ fun EditorScreen(
                                         // Outer scaled layout wrapper matching exact visual dimensions after GPU scale
                                         Box(
                                             modifier = Modifier.size(scaledW, scaledH),
-                                            contentAlignment = Alignment.TopStart,
+                                            contentAlignment = Alignment.Center,
                                         ) {
                                             // Rigid fixed physical-size page sheet (ptScale = 1f inside — ZERO reflow on zoom!)
                                             Surface(
@@ -1023,7 +1023,7 @@ fun EditorScreen(
                                                     .graphicsLayer {
                                                         scaleX = effectiveScale
                                                         scaleY = effectiveScale
-                                                        transformOrigin = TransformOrigin(0f, 0f)
+                                                        transformOrigin = TransformOrigin.Center
                                                     }
                                                     .clip(RoundedCornerShape(4.dp))
                                                     .shadow(4.dp, RoundedCornerShape(4.dp))
