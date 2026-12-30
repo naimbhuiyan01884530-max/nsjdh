@@ -24,7 +24,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -39,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.PageBorderStyle
@@ -66,20 +67,31 @@ private val PerPageBorderColors = listOf(
     0xFF5E4E8C.toInt(),
 )
 
+private enum class CopyTargetMode(val label: String) {
+    THIS("This Page"),
+    ALL("All Pages"),
+    ODD("Odd"),
+    EVEN("Even"),
+    SELECTED("Selected"),
+}
+
 /**
- * Lets the user customize the design of a specific page (paper color, stationery,
- * border style/color, gridlines, watermark) while all other pages stay synced to Page 1.
- * Includes one-tap "Apply to All Pages" and "Reset to Page 1".
+ * Lets the user customize the design of any page (paper color, stationery, border,
+ * gridlines, watermark) and apply it to This Page, All Pages, Odd, Even, or a
+ * custom tapped subset of pages. Includes one-tap "Match P.1" reset.
  */
 @Composable
 fun PageDesignDialog(
     pageIndex: Int,
+    totalPages: Int,
     baseSetup: PageSetup,
     onDismiss: () -> Unit,
     onApplyThisPage: (PageDesignOverride) -> Unit,
+    onApplyToTargets: (Set<Int>, PageDesignOverride) -> Unit,
     onApplyAllPages: (PageSetup) -> Unit,
     onResetToDefault: () -> Unit,
 ) {
+    val safeTotal = totalPages.coerceAtLeast(1)
     val current = remember(pageIndex, baseSetup) { baseSetup.effectiveForPage(pageIndex) }
     val hasOverride = baseSetup.pageDesignOverrides.containsKey(pageIndex)
 
@@ -89,6 +101,19 @@ fun PageDesignDialog(
     var borderColor by remember(pageIndex) { mutableStateOf(current.pageBorderColorArgb) }
     var showGrid by remember(pageIndex) { mutableStateOf(current.showGridlines) }
     var watermark by remember(pageIndex) { mutableStateOf(current.watermarkText) }
+
+    var targetMode by remember(pageIndex) { mutableStateOf(CopyTargetMode.THIS) }
+    var selectedPages by remember(pageIndex) { mutableStateOf(setOf(pageIndex)) }
+
+    val resolvedTargets: Set<Int> = remember(targetMode, selectedPages, safeTotal, pageIndex) {
+        when (targetMode) {
+            CopyTargetMode.THIS -> setOf(pageIndex)
+            CopyTargetMode.ALL -> (0 until safeTotal).toSet()
+            CopyTargetMode.ODD -> (0 until safeTotal).filter { (it + 1) % 2 == 1 }.toSet()
+            CopyTargetMode.EVEN -> (0 until safeTotal).filter { (it + 1) % 2 == 0 }.toSet()
+            CopyTargetMode.SELECTED -> selectedPages.ifEmpty { setOf(pageIndex) }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -118,7 +143,7 @@ fun PageDesignDialog(
 
                 Text("PAPER COLOR", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PerPagePaperColors.forEach { (argb, lbl) ->
+                    PerPagePaperColors.forEach { (argb, _) ->
                         val selected = paperColor == argb
                         Box(
                             modifier = Modifier
@@ -183,10 +208,75 @@ fun PageDesignDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                Spacer(Modifier.height(2.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
+                // Selective Copy Design Targets
+                if (safeTotal > 1) {
+                    Spacer(Modifier.height(2.dp))
+                    Text("COPY DESIGN TO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CopyTargetMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = targetMode == mode,
+                                onClick = { targetMode = mode },
+                                label = { Text(mode.label, fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                    if (targetMode == CopyTargetMode.SELECTED) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            repeat(safeTotal) { idx ->
+                                val isSel = idx in selectedPages
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isSel) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .clickable {
+                                            selectedPages = if (isSel) selectedPages - idx else selectedPages + idx
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (hasOverride && pageIndex > 0) {
+                    TextButton(
+                        onClick = { onResetToDefault(); onDismiss() },
+                        modifier = Modifier.align(Alignment.End),
+                    ) { Text("Match Page 1", fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                modifier = Modifier.testTag("apply_page_design_btn"),
+                onClick = {
+                    val override = PageDesignOverride(
+                        pageColorArgb = paperColor,
+                        stationery = stationery,
+                        pageBorderStyle = borderStyle,
+                        pageBorderColorArgb = borderColor,
+                        watermarkText = watermark.trim(),
+                        showGridlines = showGrid,
+                    )
+                    when {
+                        targetMode == CopyTargetMode.ALL || (targetMode == CopyTargetMode.THIS && pageIndex == 0 && !hasOverride && safeTotal > 1) -> {
                             onApplyAllPages(
                                 baseSetup.copy(
                                     pageColorArgb = paperColor,
@@ -197,47 +287,22 @@ fun PageDesignDialog(
                                     showGridlines = showGrid,
                                 )
                             )
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("All Pages", fontSize = 12.sp) }
-                    if (hasOverride && pageIndex > 0) {
-                        TextButton(
-                            onClick = { onResetToDefault(); onDismiss() },
-                        ) { Text("Match P.1", fontSize = 12.sp) }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val override = PageDesignOverride(
-                        pageColorArgb = paperColor,
-                        stationery = stationery,
-                        pageBorderStyle = borderStyle,
-                        pageBorderColorArgb = borderColor,
-                        watermarkText = watermark.trim(),
-                        showGridlines = showGrid,
-                    )
-                    if (pageIndex == 0 && !hasOverride) {
-                        // Editing Page 1 updates default design for Page 1 and all non-overridden pages!
-                        onApplyAllPages(
-                            baseSetup.copy(
-                                pageColorArgb = paperColor,
-                                stationery = stationery,
-                                pageBorderStyle = borderStyle,
-                                pageBorderColorArgb = borderColor,
-                                watermarkText = watermark.trim(),
-                                showGridlines = showGrid,
-                            )
-                        )
-                    } else {
-                        onApplyThisPage(override)
+                        }
+                        targetMode == CopyTargetMode.THIS -> onApplyThisPage(override)
+                        else -> onApplyToTargets(resolvedTargets, override)
                     }
                     onDismiss()
                 },
-            ) { Text("Apply Page ${pageIndex + 1}") }
+            ) {
+                val lbl = when (targetMode) {
+                    CopyTargetMode.THIS -> "Apply Page ${pageIndex + 1}"
+                    CopyTargetMode.ALL -> "Apply All ($safeTotal)"
+                    CopyTargetMode.ODD -> "Apply Odd (${resolvedTargets.size})"
+                    CopyTargetMode.EVEN -> "Apply Even (${resolvedTargets.size})"
+                    CopyTargetMode.SELECTED -> "Apply (${resolvedTargets.size})"
+                }
+                Text(lbl)
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

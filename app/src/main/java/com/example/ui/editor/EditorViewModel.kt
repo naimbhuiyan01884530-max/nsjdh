@@ -132,7 +132,15 @@ data class EditorUiState(
     // Events
     val scrollToBlockEvent: Pair<Long, Int>? = null,
     val focusBlockId: String? = null,
+    val focusSliceTarget: FocusSliceTarget? = null,
+    val scrollToPageEvent: Pair<Long, Int>? = null,
     val statusMessage: String? = null,
+)
+
+data class FocusSliceTarget(
+    val blockId: String,
+    val globalCursorOffset: Int,
+    val nonce: Long = System.nanoTime(),
 )
 
 class EditorViewModel(
@@ -352,16 +360,44 @@ class EditorViewModel(
         }
 
         val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newText, existing.spans)
-        updateDocument(recordUndo = true, forceUndo = false) { doc ->
-            doc.copy(
-                blocks = doc.blocks.map { b ->
-                    if (b.id == blockId && b is DocBlock.Paragraph) {
-                        b.copy(text = newText, spans = adjustedSpans)
-                    } else b
-                }
+        val currentDoc = _uiState.value.document
+        pushUndoSnapshot(currentDoc, force = false)
+        val updatedDoc = currentDoc.copy(
+            blocks = currentDoc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Paragraph) {
+                    b.copy(text = newText, spans = adjustedSpans)
+                } else b
+            }
+        )
+        val activeP = updatedDoc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph
+        var newCursorPage: Int? = null
+        var crossedPage = false
+        if (newText.length > 220 && newText.length > existing.text.length) {
+            val nextSlices = paginateBlocks(
+                blocks = updatedDoc.blocks,
+                setup = updatedDoc.pageSetup,
+                footnoteCount = updatedDoc.footnotes.size,
+                context = getApplication(),
+            )
+            val bIdx = updatedDoc.blocks.indexOfFirst { it.id == blockId }
+            newCursorPage = if (bIdx >= 0) findPageForParagraphCursor(nextSlices, blockId, bIdx, newSelection.end) else null
+            crossedPage = newCursorPage != null && newCursorPage != _uiState.value.activePdfPageIndex
+        }
+        _uiState.update {
+            it.copy(
+                document = updatedDoc,
+                activeBlockId = blockId,
+                activeParagraph = activeP,
+                activeSelection = newSelection,
+                activeStyle = if (activeP != null) RichTextHelper.effectiveStyleAt(activeP.spans, newSelection) else InlineStyle(),
+                activePdfPageIndex = newCursorPage ?: it.activePdfPageIndex,
+                focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, newSelection.end) else it.focusSliceTarget,
+                scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else it.scrollToPageEvent,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
             )
         }
-        _uiState.update { it.copy(activeBlockId = blockId, activeSelection = newSelection) }
+        scheduleBackgroundStatsAndSave(updatedDoc)
     }
 
     private fun splitParagraph(blockId: String, splitAt: Int) {
@@ -450,8 +486,84 @@ class EditorViewModel(
         }
     }
 
+    fun onParagraphSliceTextChange(
+        blockId: String,
+        sliceStart: Int,
+        sliceEnd: Int,
+        newSliceText: String,
+        localSelection: TextRange,
+    ) {
+        val doc = _uiState.value.document
+        val existing = doc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph ?: return
+        if (existing.locked) return
+
+        val s = sliceStart.coerceIn(0, existing.text.length)
+        val e = sliceEnd.coerceIn(s, existing.text.length)
+        val oldSlice = existing.text.substring(s, e)
+        if (newSliceText == oldSlice) return
+
+        val newFullText = existing.text.replaceRange(s, e, newSliceText)
+        val globalCursor = (s + localSelection.end).coerceIn(0, newFullText.length)
+        val globalSelection = TextRange(
+            (s + localSelection.start).coerceIn(0, newFullText.length),
+            globalCursor,
+        )
+
+        // Pressing Enter inside a slice splits paragraph cleanly
+        if (newSliceText.length == oldSlice.length + 1) {
+            val diffLocal = findSingleInsertIndex(oldSlice, newSliceText)
+            if (diffLocal != -1 && newSliceText[diffLocal] == '\n') {
+                splitParagraph(blockId, s + diffLocal)
+                return
+            }
+        }
+
+        val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newFullText, existing.spans)
+        val updatedDoc = doc.copy(
+            blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Paragraph) {
+                    b.copy(text = newFullText, spans = adjustedSpans)
+                } else b
+            }
+        )
+        pushUndoSnapshot(doc, force = false)
+        val activeP = updatedDoc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph
+
+        // Detect if typing pushed the cursor across a page boundary into the next slice
+        val nextSlices = paginateBlocks(
+            blocks = updatedDoc.blocks,
+            setup = updatedDoc.pageSetup,
+            footnoteCount = updatedDoc.footnotes.size,
+            context = getApplication(),
+        )
+        val blockIdx = updatedDoc.blocks.indexOfFirst { it.id == blockId }
+        val newCursorPage = if (blockIdx >= 0) {
+            findPageForParagraphCursor(nextSlices, blockId, blockIdx, globalCursor)
+        } else null
+        val prevPage = _uiState.value.activePdfPageIndex
+        val crossedPage = newCursorPage != null && newCursorPage != prevPage
+
+        _uiState.update {
+            it.copy(
+                document = updatedDoc,
+                activeBlockId = blockId,
+                activeParagraph = activeP,
+                activeSelection = globalSelection,
+                activeStyle = if (activeP != null) RichTextHelper.effectiveStyleAt(activeP.spans, globalSelection) else InlineStyle(),
+                activePdfPageIndex = newCursorPage ?: it.activePdfPageIndex,
+                focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, globalCursor) else it.focusSliceTarget,
+                scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else it.scrollToPageEvent,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
+        scheduleBackgroundStatsAndSave(updatedDoc)
+    }
+
     fun consumeFocusRequest() { _uiState.update { it.copy(focusBlockId = null) } }
+    fun consumeFocusSliceTarget() { _uiState.update { it.copy(focusSliceTarget = null) } }
     fun consumeScrollEvent() { _uiState.update { it.copy(scrollToBlockEvent = null) } }
+    fun consumeScrollToPageEvent() { _uiState.update { it.copy(scrollToPageEvent = null) } }
 
     // Inline formatting actions
     fun toggleBold() = toggleSpan({ it.bold }) { s, v -> s.copy(bold = v) }
@@ -870,30 +982,277 @@ class EditorViewModel(
         }
     }
 
-    fun jumpToPageNumber(pageNum1Based: Int) {
+    fun jumpToPageNumber(pageNum1Based: Int, pageSlices: List<PageSlice> = emptyList()) {
+        val targetPageIdx = (pageNum1Based - 1).coerceAtLeast(0)
         val blocks = _uiState.value.document.blocks
         if (blocks.isEmpty()) return
-        val breaks = blocks.mapIndexedNotNull { idx, b -> if (b is DocBlock.PageBreak) idx else null }
-        val targetBlockIdx = when {
-            pageNum1Based <= 1 -> 0
-            breaks.isNotEmpty() -> {
-                val brk = breaks.getOrNull(pageNum1Based - 2) ?: breaks.last()
-                (brk + 1).coerceAtMost(blocks.lastIndex)
+        val targetBlockIdx = pageSlices.getOrNull(targetPageIdx)?.blockIndices?.firstOrNull()
+            ?: run {
+                val breaks = blocks.mapIndexedNotNull { idx, b -> if (b is DocBlock.PageBreak) idx else null }
+                when {
+                    pageNum1Based <= 1 -> 0
+                    breaks.isNotEmpty() -> ((breaks.getOrNull(pageNum1Based - 2) ?: breaks.last()) + 1).coerceAtMost(blocks.lastIndex)
+                    else -> {
+                        val totalPages = _uiState.value.stats.estimatedPages.coerceAtLeast(1)
+                        (((pageNum1Based - 1).toFloat() / totalPages) * blocks.lastIndex).toInt().coerceIn(0, blocks.lastIndex)
+                    }
+                }
             }
-            else -> {
-                val totalPages = _uiState.value.stats.estimatedPages.coerceAtLeast(1)
-                val frac = ((pageNum1Based - 1).toFloat() / totalPages).coerceIn(0f, 1f)
-                (frac * blocks.lastIndex).toInt().coerceIn(0, blocks.lastIndex)
-            }
-        }
-        val targetId = blocks[targetBlockIdx].id
+        val safeIdx = targetBlockIdx.coerceIn(0, blocks.lastIndex)
         _uiState.update {
             it.copy(
-                activePdfPageIndex = (pageNum1Based - 1).coerceAtLeast(0),
-                scrollToBlockEvent = System.nanoTime() to targetBlockIdx,
-                activeBlockId = targetId,
+                activePdfPageIndex = targetPageIdx,
+                scrollToPageEvent = System.nanoTime() to targetPageIdx,
+                scrollToBlockEvent = System.nanoTime() to safeIdx,
+                activeBlockId = blocks[safeIdx].id,
             )
         }
+    }
+
+    // Multi-Page Management: Add Blank Page, Duplicate, Delete, Reorder
+    fun addBlankPageAfter(afterPageIndex: Int, pageSlices: List<PageSlice>) {
+        val doc = _uiState.value.document
+        val insertAfterBlockIdx = pageSlices.getOrNull(afterPageIndex)?.blockIndices?.lastOrNull() ?: doc.blocks.lastIndex
+        val insertPos = (insertAfterBlockIdx + 1).coerceIn(0, doc.blocks.size)
+        val brk = DocBlock.PageBreak()
+        val blankPara = DocBlock.Paragraph()
+        val newPageIndex = (afterPageIndex + 1).coerceAtLeast(0)
+
+        updateDocument(forceUndo = true) { d ->
+            val list = d.blocks.toMutableList()
+            val prevBlock = list.getOrNull(insertAfterBlockIdx)
+            val addBreak = prevBlock != null && prevBlock !is DocBlock.PageBreak && prevBlock !is DocBlock.CoverPage
+            if (addBreak) {
+                list.add(insertPos, brk)
+                list.add(insertPos + 1, blankPara)
+            } else {
+                list.add(insertPos, blankPara)
+            }
+            val shiftedOverrides = d.pageSetup.pageDesignOverrides.mapKeys { (k, _) ->
+                if (k >= newPageIndex) k + 1 else k
+            }
+            val shiftedOverlays = d.overlays.map { o -> if (o.pageIndex >= newPageIndex) o.copy(pageIndex = o.pageIndex + 1) else o }
+            val shiftedInk = d.inkStrokes.map { st -> if (st.pageIndex >= newPageIndex) st.copy(pageIndex = st.pageIndex + 1) else st }
+            d.copy(
+                blocks = list,
+                pageSetup = d.pageSetup.copy(pageDesignOverrides = shiftedOverrides),
+                overlays = shiftedOverlays,
+                inkStrokes = shiftedInk,
+            )
+        }
+        _uiState.update {
+            it.copy(
+                activePdfPageIndex = newPageIndex,
+                activeBlockId = blankPara.id,
+                focusBlockId = blankPara.id,
+                scrollToPageEvent = System.nanoTime() to newPageIndex,
+            )
+        }
+        emitStatus("Blank page added")
+    }
+
+    fun duplicatePage(pageIndex: Int, pageSlices: List<PageSlice>) {
+        val slice = pageSlices.getOrNull(pageIndex) ?: return
+        val doc = _uiState.value.document
+        val indices = slice.blockIndices.filter { it in doc.blocks.indices }
+        if (indices.isEmpty()) {
+            addBlankPageAfter(pageIndex, pageSlices)
+            return
+        }
+        val cloned = indices.mapNotNull { idx ->
+            val b = doc.blocks[idx]
+            if (b is DocBlock.PageBreak) null
+            else cloneDocBlock(b)
+        }
+        if (cloned.isEmpty()) {
+            addBlankPageAfter(pageIndex, pageSlices)
+            return
+        }
+        val insertPos = (indices.last() + 1).coerceIn(0, doc.blocks.size)
+        val newPageIndex = pageIndex + 1
+        updateDocument(forceUndo = true) { d ->
+            val list = d.blocks.toMutableList()
+            val prevBlock = list.getOrNull(indices.last())
+            val needsBreak = prevBlock != null && prevBlock !is DocBlock.PageBreak
+            var cursor = insertPos
+            if (needsBreak) {
+                list.add(cursor++, DocBlock.PageBreak())
+            }
+            cloned.forEach { list.add(cursor++, it) }
+            val shiftedOverrides = d.pageSetup.pageDesignOverrides.toMutableMap().apply {
+                val moved = entries.filter { it.key >= newPageIndex }.associate { (it.key + 1) to it.value }
+                keys.removeAll { it >= newPageIndex }
+                putAll(moved)
+                d.pageSetup.pageDesignOverrides[pageIndex]?.let { put(newPageIndex, it) }
+            }
+            val shiftedOverlays = d.overlays.map { o -> if (o.pageIndex >= newPageIndex) o.copy(pageIndex = o.pageIndex + 1) else o }
+            val shiftedInk = d.inkStrokes.map { st -> if (st.pageIndex >= newPageIndex) st.copy(pageIndex = st.pageIndex + 1) else st }
+            d.copy(
+                blocks = list,
+                pageSetup = d.pageSetup.copy(pageDesignOverrides = shiftedOverrides),
+                overlays = shiftedOverlays,
+                inkStrokes = shiftedInk,
+            )
+        }
+        _uiState.update {
+            it.copy(
+                activePdfPageIndex = newPageIndex,
+                scrollToPageEvent = System.nanoTime() to newPageIndex,
+            )
+        }
+        emitStatus("Page ${pageIndex + 1} duplicated")
+    }
+
+    fun deletePage(pageIndex: Int, pageSlices: List<PageSlice>) {
+        if (pageSlices.size <= 1) {
+            emitStatus("Cannot delete the only page")
+            return
+        }
+        val slice = pageSlices.getOrNull(pageIndex) ?: return
+        val doc = _uiState.value.document
+
+        // Handle deleting a page that contains slices of a long paragraph safely
+        val sliceMap = slice.fragments.filterIsInstance<PageFragment.ParagraphSlice>()
+        val wholeToRemove = slice.fragments.filterIsInstance<PageFragment.WholeBlock>().map { it.blockIndex }.toSet()
+
+        updateDocument(forceUndo = true) { d ->
+            val newBlocks = mutableListOf<DocBlock>()
+            d.blocks.forEachIndexed { idx, block ->
+                val pSlice = sliceMap.firstOrNull { it.blockIndex == idx }
+                when {
+                    idx in wholeToRemove -> { /* remove entire block */ }
+                    pSlice != null && block is DocBlock.Paragraph -> {
+                        val s = pSlice.startChar.coerceIn(0, block.text.length)
+                        val e = pSlice.endChar.coerceIn(s, block.text.length)
+                        val trimmed = block.text.removeRange(s, e)
+                        val adjSpans = RichTextHelper.adjustSpansForTextEdit(block.text, trimmed, block.spans)
+                        if (trimmed.isNotEmpty()) {
+                            newBlocks.add(block.copy(text = trimmed, spans = adjSpans))
+                        }
+                    }
+                    else -> newBlocks.add(block)
+                }
+            }
+            val cleanedBlocks = if (newBlocks.isEmpty()) listOf(DocBlock.Paragraph()) else newBlocks
+            val nextOverrides = d.pageSetup.pageDesignOverrides.entries
+                .filter { it.key != pageIndex }
+                .associate { (k, v) -> (if (k > pageIndex) k - 1 else k) to v }
+            val nextOverlays = d.overlays
+                .filterNot { it.pageIndex == pageIndex }
+                .map { o -> if (o.pageIndex > pageIndex) o.copy(pageIndex = o.pageIndex - 1) else o }
+            val nextInk = d.inkStrokes
+                .filterNot { it.pageIndex == pageIndex }
+                .map { st -> if (st.pageIndex > pageIndex) st.copy(pageIndex = st.pageIndex - 1) else st }
+            d.copy(
+                blocks = cleanedBlocks,
+                pageSetup = d.pageSetup.copy(pageDesignOverrides = nextOverrides),
+                overlays = nextOverlays,
+                inkStrokes = nextInk,
+            )
+        }
+        val nextActive = pageIndex.coerceAtMost((pageSlices.size - 2).coerceAtLeast(0))
+        _uiState.update {
+            it.copy(
+                activePdfPageIndex = nextActive,
+                scrollToPageEvent = System.nanoTime() to nextActive,
+            )
+        }
+        emitStatus("Page ${pageIndex + 1} deleted")
+    }
+
+    fun movePage(fromPageIndex: Int, toPageIndex: Int, pageSlices: List<PageSlice>) {
+        if (fromPageIndex == toPageIndex) return
+        if (fromPageIndex !in pageSlices.indices || toPageIndex !in pageSlices.indices) return
+        val doc = _uiState.value.document
+        // Check if any page in the range shares a sliced paragraph; materialize clean per-page groups
+        val hasSharedParagraph = pageSlices.any { ps ->
+            ps.fragments.any { it is PageFragment.ParagraphSlice }
+        }
+        val perPageBlocks = pageSlices.map { slice ->
+            if (hasSharedParagraph) {
+                slice.fragments.mapNotNull { frag ->
+                    when (frag) {
+                        is PageFragment.WholeBlock -> doc.blocks.getOrNull(frag.blockIndex)
+                        is PageFragment.ParagraphSlice -> {
+                            val orig = doc.blocks.getOrNull(frag.blockIndex) as? DocBlock.Paragraph ?: return@mapNotNull null
+                            val s = frag.startChar.coerceIn(0, orig.text.length)
+                            val e = frag.endChar.coerceIn(s, orig.text.length)
+                            val subText = orig.text.substring(s, e)
+                            val subSpans = orig.spans.mapNotNull { sp ->
+                                val ns = maxOf(sp.start, s) - s
+                                val ne = minOf(sp.end, e) - s
+                                if (ne > ns) sp.copy(start = ns, end = ne) else null
+                            }
+                            orig.copy(id = UUID.randomUUID().toString(), text = subText, spans = subSpans)
+                        }
+                    }
+                }.filterNot { it is DocBlock.PageBreak }
+            } else {
+                slice.blockIndices.mapNotNull { doc.blocks.getOrNull(it) }.filterNot { it is DocBlock.PageBreak }
+            }
+        }.toMutableList()
+
+        val moved = perPageBlocks.removeAt(fromPageIndex)
+        perPageBlocks.add(toPageIndex, moved)
+
+        // Rebuild block list separated by explicit page breaks
+        val rebuilt = mutableListOf<DocBlock>()
+        perPageBlocks.forEachIndexed { idx, group ->
+            if (group.isEmpty()) rebuilt.add(DocBlock.Paragraph())
+            else rebuilt.addAll(group)
+            if (idx < perPageBlocks.lastIndex) {
+                rebuilt.add(DocBlock.PageBreak())
+            }
+        }
+
+        // Remap page indices for designs, overlays, and ink strokes
+        val order = pageSlices.indices.toMutableList()
+        val movedId = order.removeAt(fromPageIndex)
+        order.add(toPageIndex, movedId)
+        val oldToNew = order.withIndex().associate { (newIdx, oldIdx) -> oldIdx to newIdx }
+
+        updateDocument(forceUndo = true) { d ->
+            val nextOverrides = d.pageSetup.pageDesignOverrides.entries.associate { (k, v) ->
+                (oldToNew[k] ?: k) to v
+            }
+            val nextOverlays = d.overlays.map { o ->
+                val ni = oldToNew[o.pageIndex] ?: o.pageIndex
+                o.copy(pageIndex = ni)
+            }
+            val nextInk = d.inkStrokes.map { st ->
+                val ni = oldToNew[st.pageIndex] ?: st.pageIndex
+                st.copy(pageIndex = ni)
+            }
+            d.copy(
+                blocks = rebuilt,
+                pageSetup = d.pageSetup.copy(pageDesignOverrides = nextOverrides),
+                overlays = nextOverlays,
+                inkStrokes = nextInk,
+            )
+        }
+        _uiState.update {
+            it.copy(
+                activePdfPageIndex = toPageIndex,
+                scrollToPageEvent = System.nanoTime() to toPageIndex,
+            )
+        }
+        emitStatus("Moved page ${fromPageIndex + 1} → ${toPageIndex + 1}")
+    }
+
+    private fun cloneDocBlock(b: DocBlock): DocBlock = when (b) {
+        is DocBlock.Paragraph -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Table -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Image -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Divider -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.PageBreak -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Chart -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Diagram -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Equation -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.CodeBlockQr -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.CoverPage -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.TableOfContents -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.ListOfFigures -> b.copy(id = UUID.randomUUID().toString())
+        is DocBlock.Bibliography -> b.copy(id = UUID.randomUUID().toString())
     }
 
     fun convertImageBlockToOverlay(blockId: String) {
@@ -1239,6 +1598,24 @@ class EditorViewModel(
             )
         }
         emitStatus("Design applied to all pages")
+    }
+
+    fun applyPageDesignToTargets(
+        targetPages: Set<Int>,
+        override: com.example.data.model.PageDesignOverride,
+    ) {
+        if (targetPages.isEmpty()) return
+        updateDocument(forceUndo = true) { doc ->
+            val next = doc.pageSetup.pageDesignOverrides.toMutableMap()
+            targetPages.forEach { pIdx ->
+                if (pIdx >= 0) next[pIdx] = override
+            }
+            doc.copy(pageSetup = doc.pageSetup.copy(pageDesignOverrides = next))
+        }
+        emitStatus(
+            if (targetPages.size == 1) "Page ${targetPages.first() + 1} design updated"
+            else "Design copied to ${targetPages.size} pages"
+        )
     }
     fun setRibbonExpanded(expanded: Boolean) { _uiState.update { it.copy(ribbonExpanded = expanded) } }
     fun setRibbonTab(tab: RibbonTab) { _uiState.update { it.copy(activeRibbonTab = tab, ribbonExpanded = true) } }

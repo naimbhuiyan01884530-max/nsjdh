@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -344,6 +346,254 @@ fun ParagraphBlockItem(
             decorationBox = { inner ->
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (block.text.isEmpty() && isFirstBlock && block.kind == ParagraphKind.NORMAL) {
+                        Text(
+                            text = "Type here…",
+                            style = textStyle.copy(color = mutedInkColor.copy(alpha = 0.48f)),
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Editable visual slice of a long DocBlock.Paragraph split across multiple fixed-height pages.
+ * Changes inside [slice.startChar..slice.endChar) patch seamlessly back into the unified parent
+ * paragraph while preserving undo/redo, rich spans, and Bengali conjunct shaping.
+ */
+@Composable
+fun ParagraphSliceItem(
+    block: DocBlock.Paragraph,
+    slice: PageFragment.ParagraphSlice,
+    numberIndex: Int,
+    lineNumber: Int,
+    showLineNumbers: Boolean,
+    dimmed: Boolean,
+    inkColor: Color,
+    mutedInkColor: Color,
+    zoomScale: Float,
+    matches: List<FindMatch>,
+    activeMatch: FindMatch?,
+    requestFocus: Boolean,
+    requestedGlobalCursor: Int?,
+    isFirstBlock: Boolean,
+    onFocusConsumed: () -> Unit,
+    onFocused: (TextRange) -> Unit,
+    onSliceTextChange: (String, TextRange) -> Unit,
+    onMergeWithPrevious: () -> Unit,
+    onToggleChecklist: () -> Unit,
+    isActive: Boolean = false,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val safeStart = slice.startChar.coerceIn(0, block.text.length)
+    val safeEnd = slice.endChar.coerceIn(safeStart, block.text.length)
+    val sliceText = block.text.substring(safeStart, safeEnd)
+    val focusKey = "${block.id}_${slice.startChar}_${slice.isFirstSlice}"
+    val focusRequester = remember(block.id, slice.isFirstSlice, slice.blockIndex) { FocusRequester() }
+    val bringIntoView = remember(block.id, slice.isFirstSlice) { BringIntoViewRequester() }
+
+    val annotated = remember(block.text, block.spans, block.defaultFontFamily, safeStart, safeEnd, matches, activeMatch, primary) {
+        RichTextHelper.buildAnnotatedStringForSlice(block, safeStart, safeEnd, matches, activeMatch, primary)
+    }
+
+    var tfv by remember(block.id, slice.isFirstSlice, slice.blockIndex) {
+        val initSel = requestedGlobalCursor?.let { (it - safeStart).coerceIn(0, sliceText.length) } ?: sliceText.length
+        mutableStateOf(TextFieldValue(annotatedString = annotated, selection = TextRange(initSel)))
+    }
+
+    LaunchedEffect(annotated, sliceText) {
+        if (tfv.text != sliceText || tfv.annotatedString.spanStyles != annotated.spanStyles) {
+            val safeSel = TextRange(
+                tfv.selection.start.coerceIn(0, sliceText.length),
+                tfv.selection.end.coerceIn(0, sliceText.length),
+            )
+            tfv = tfv.copy(annotatedString = annotated, selection = safeSel)
+        }
+    }
+
+    LaunchedEffect(requestFocus, requestedGlobalCursor, focusKey) {
+        if (requestFocus) {
+            val targetLocal = (requestedGlobalCursor ?: safeStart).let { (it - safeStart).coerceIn(0, sliceText.length) }
+            tfv = tfv.copy(annotatedString = annotated, selection = TextRange(targetLocal))
+            runCatching { focusRequester.requestFocus() }
+            runCatching { bringIntoView.bringIntoView() }
+            onFocusConsumed()
+        }
+    }
+
+    val textAlign = when (block.align) {
+        DocAlign.CENTER -> TextAlign.Center
+        DocAlign.RIGHT -> TextAlign.End
+        DocAlign.JUSTIFY -> TextAlign.Justify
+        DocAlign.LEFT -> TextAlign.Start
+    }
+
+    val baseFont = if (block.kind == ParagraphKind.CODE) JetBrainsMonoFontFamily else resolveFontFamily(block.defaultFontFamily)
+    val baseSize = (block.defaultFontSizeSp * zoomScale).coerceIn(10f, 76f)
+    val textStyle = TextStyle(
+        fontFamily = baseFont,
+        fontSize = baseSize.sp,
+        lineHeight = (baseSize * block.lineSpacingMultiplier).sp,
+        fontWeight = if (block.kind.isBoldDefault) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (block.kind == ParagraphKind.QUOTE) FontStyle.Italic else FontStyle.Normal,
+        color = when (block.kind) {
+            ParagraphKind.SUBTITLE -> mutedInkColor
+            else -> inkColor
+        }.let { if (block.listType == ListType.CHECKLIST && block.isChecked) it.copy(alpha = 0.52f) else it },
+        textAlign = textAlign,
+        textDecoration = if (block.listType == ListType.CHECKLIST && block.isChecked) TextDecoration.LineThrough else TextDecoration.None,
+    )
+
+    val isQuoteOrCallout = block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT
+    val containerBg = when {
+        block.shadingColorArgb != null && (block.shadingColorArgb ushr 24) > 0 -> Color(block.shadingColorArgb)
+        block.kind == ParagraphKind.CALLOUT -> primary.copy(alpha = 0.08f)
+        block.kind == ParagraphKind.CODE -> inkColor.copy(alpha = 0.06f)
+        else -> Color.Transparent
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
+            .alpha(if (dimmed) 0.34f else 1f)
+            .padding(
+                start = (block.indentLevel * 18 + if (slice.isFirstSlice) block.firstLineIndentDp else 0f).dp,
+                top = if (slice.isFirstSlice) block.spaceBeforeDp.dp else 0.dp,
+                bottom = if (slice.isLastSlice) block.spaceAfterDp.dp else 0.dp,
+            )
+            .clip(RoundedCornerShape(if (isQuoteOrCallout || block.kind == ParagraphKind.CODE || block.borderStyle == ParagraphBorderStyle.BOX) 6.dp else 0.dp))
+            .background(containerBg)
+            .let { mod ->
+                if (isQuoteOrCallout) mod.padding(start = 0.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
+                else if (block.kind == ParagraphKind.CODE) mod.padding(horizontal = 10.dp, vertical = 4.dp)
+                else mod
+            },
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (showLineNumbers && slice.isFirstSlice) {
+            Text(
+                text = lineNumber.toString(),
+                fontSize = 10.sp,
+                color = mutedInkColor.copy(alpha = 0.55f),
+                modifier = Modifier.width(24.dp).padding(top = 3.dp, end = 4.dp),
+                textAlign = TextAlign.End,
+            )
+        } else if (showLineNumbers) {
+            Spacer(Modifier.width(24.dp))
+        }
+
+        if (isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT) {
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height(20.dp)
+                    .padding(top = 2.dp)
+                    .background(if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
+            )
+            Spacer(Modifier.width(5.dp))
+        }
+
+        if (isQuoteOrCallout || block.borderStyle == ParagraphBorderStyle.LEFT_ACCENT) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(26.dp)
+                    .background(primary.copy(alpha = 0.78f), RoundedCornerShape(2.dp))
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+
+        if (slice.isFirstSlice) {
+            when (block.listType) {
+                ListType.BULLET -> {
+                    Text(
+                        text = block.bulletGlyph.glyph,
+                        style = textStyle.copy(fontWeight = FontWeight.Bold, color = primary),
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
+                ListType.NUMBERED -> {
+                    Text(
+                        text = formatListMarker(numberIndex, block.numberingStyle),
+                        style = textStyle.copy(color = primary, fontWeight = FontWeight.Medium),
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                }
+                ListType.CHECKLIST -> {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(24.dp)
+                            .clickable(onClick = onToggleChecklist)
+                            .padding(end = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (block.isChecked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                            contentDescription = if (block.isChecked) "Checked" else "Unchecked",
+                            tint = if (block.isChecked) primary else mutedInkColor,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                ListType.NONE -> Unit
+            }
+            if (block.dropCap && block.text.isNotEmpty() && block.listType == ListType.NONE) {
+                Text(
+                    text = block.text.first().uppercase(),
+                    fontFamily = baseFont,
+                    fontSize = (baseSize * 2.2f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primary,
+                    lineHeight = (baseSize * 2.0f).sp,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+        } else if (block.listType != ListType.NONE) {
+            Spacer(Modifier.width(14.dp))
+        }
+
+        BasicTextField(
+            value = tfv,
+            onValueChange = { updated ->
+                val textChanged = updated.text != tfv.text
+                tfv = updated
+                if (textChanged) {
+                    onSliceTextChange(updated.text, updated.selection)
+                } else {
+                    onFocused(TextRange(safeStart + updated.selection.start, safeStart + updated.selection.end))
+                }
+            },
+            textStyle = textStyle,
+            readOnly = block.locked,
+            cursorBrush = SolidColor(if (block.locked) Color.Transparent else primary),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester)
+                .onFocusChanged { fs ->
+                    if (fs.isFocused) {
+                        onFocused(TextRange(safeStart + tfv.selection.start, safeStart + tfv.selection.end))
+                    }
+                }
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown &&
+                        ev.key == Key.Backspace &&
+                        tfv.selection.start == 0 &&
+                        tfv.selection.end == 0 &&
+                        slice.isFirstSlice &&
+                        (!isFirstBlock || block.listType != ListType.NONE)
+                    ) {
+                        onMergeWithPrevious()
+                        true
+                    } else false
+                },
+            decorationBox = { inner ->
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (slice.isFirstSlice && block.text.isEmpty() && isFirstBlock && block.kind == ParagraphKind.NORMAL) {
                         Text(
                             text = "Type here…",
                             style = textStyle.copy(color = mutedInkColor.copy(alpha = 0.48f)),

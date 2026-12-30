@@ -127,6 +127,52 @@ object RichTextHelper {
     }
 
     /**
+     * Builds an AnnotatedString for a character slice [sliceStart..sliceEnd) of a paragraph,
+     * remapping inline spans, Bengali/math fallbacks, and search highlights to local indices.
+     */
+    fun buildAnnotatedStringForSlice(
+        block: DocBlock.Paragraph,
+        sliceStart: Int,
+        sliceEnd: Int,
+        matches: List<FindMatch>,
+        activeMatch: FindMatch?,
+        linkColor: Color,
+    ): AnnotatedString {
+        val full = block.text
+        val s = sliceStart.coerceIn(0, full.length)
+        val e = sliceEnd.coerceIn(s, full.length)
+        if (s == 0 && e == full.length) {
+            return buildAnnotatedString(block, matches, activeMatch, linkColor)
+        }
+        val sliceText = full.substring(s, e)
+        if (sliceText.isEmpty()) return AnnotatedString("")
+        val sliceSpans = block.spans.mapNotNull { sp ->
+            val ns = maxOf(sp.start, s) - s
+            val ne = minOf(sp.end, e) - s
+            if (ne > ns) sp.copy(start = ns, end = ne) else null
+        }
+        val sliceMatches = matches.mapNotNull { m ->
+            if (m.blockId != block.id) null
+            else {
+                val ns = maxOf(m.start, s) - s
+                val ne = minOf(m.end, e) - s
+                if (ne > ns) m.copy(start = ns, end = ne) else null
+            }
+        }
+        val sliceActive = activeMatch?.let { m ->
+            if (m.blockId != block.id) null
+            else {
+                val ns = maxOf(m.start, s) - s
+                val ne = minOf(m.end, e) - s
+                if (ne > ns) m.copy(start = ns, end = ne) else null
+            }
+        }
+        val temp = block.copy(text = sliceText, spans = sliceSpans)
+        return buildAnnotatedString(temp, sliceMatches, sliceActive, linkColor)
+    }
+
+
+    /**
      * Adjusts span offsets after a single edit replacing oldText[prefix .. oldLen-suffix]
      * with newText[prefix .. newLen-suffix] so rich formatting tracks seamlessly while typing.
      */

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,11 +84,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -96,6 +100,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -170,8 +176,11 @@ fun EditorScreen(
     var cropOverlayTarget by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
     var cropBlockTarget by remember { mutableStateOf<DocBlock.Image?>(null) }
     var designEditPageIndex by remember { mutableStateOf<Int?>(null) }
+    var showThumbnailStrip by remember { mutableStateOf(false) }
+    var showPageManager by remember { mutableStateOf(false) }
     val pageScrollState = rememberScrollState()
     val pageHScrollState = rememberScrollState()
+    val pageOffsetsY = remember { mutableStateMapOf<Int, Int>() }
 
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
     var pendingSplitIndices by remember { mutableStateOf<List<Int>?>(null) }
@@ -287,14 +296,44 @@ fun EditorScreen(
         }
     }
 
+    val setup = state.document.pageSetup
+    val pageSlices = remember(state.document.blocks, setup, state.document.footnotes.size, context) {
+        paginateBlocks(state.document.blocks, setup, state.document.footnotes.size, context)
+    }
+    val unifiedTotalPages = pageSlices.size.coerceAtLeast(1)
+    val clampedActivePageIdx = state.activePdfPageIndex.coerceIn(0, unifiedTotalPages - 1)
+
+    LaunchedEffect(state.scrollToPageEvent) {
+        val event = state.scrollToPageEvent ?: return@LaunchedEffect
+        val targetIdx = event.second.coerceIn(0, unifiedTotalPages - 1)
+        if (state.viewMode == EditorViewMode.PRINT) {
+            val y = pageOffsetsY[targetIdx]
+            if (y != null) {
+                pageScrollState.animateScrollTo(y.coerceIn(0, pageScrollState.maxValue))
+            } else {
+                val frac = (targetIdx.toFloat() / (unifiedTotalPages - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                pageScrollState.animateScrollTo((frac * pageScrollState.maxValue).toInt())
+            }
+        } else {
+            val bIdx = pageSlices.getOrNull(targetIdx)?.blockIndices?.firstOrNull() ?: 0
+            listState.animateScrollToItem(bIdx.coerceIn(0, (state.document.blocks.size - 1).coerceAtLeast(0)))
+        }
+        viewModel.consumeScrollToPageEvent()
+    }
+
     LaunchedEffect(state.scrollToBlockEvent) {
         val event = state.scrollToBlockEvent
         if (event != null) {
             if (state.viewMode == EditorViewMode.MOBILE) {
                 listState.animateScrollToItem(event.second.coerceAtLeast(0))
             } else {
-                val frac = (event.second.toFloat() / state.document.blocks.size.coerceAtLeast(1)).coerceIn(0f, 1f)
-                pageScrollState.animateScrollTo((frac * pageScrollState.maxValue).toInt())
+                val pageIdx = pageSlices.indexOfFirst { event.second in it.blockIndices }.takeIf { it >= 0 } ?: 0
+                val y = pageOffsetsY[pageIdx]
+                if (y != null) pageScrollState.animateScrollTo(y.coerceIn(0, pageScrollState.maxValue))
+                else {
+                    val frac = (event.second.toFloat() / state.document.blocks.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    pageScrollState.animateScrollTo((frac * pageScrollState.maxValue).toInt())
+                }
             }
             viewModel.consumeScrollEvent()
         }
@@ -324,11 +363,10 @@ fun EditorScreen(
         if (state.diffLines.isNotEmpty()) showDiff = true
     }
 
-    val pagePaper = state.document.pageSetup.pageColorArgb?.let { Color(it) } ?: extraColors.pagePaper
+    val pagePaper = setup.pageColorArgb?.let { Color(it) } ?: extraColors.pagePaper
     val paperIsDark = pagePaper.luminance() < 0.35f
     val inkColor = if (paperIsDark) Color(0xFFE3E7EE) else Color(0xFF1F242D)
     val mutedInk = if (paperIsDark) Color(0xFF9AA4B4) else Color(0xFF5A6472)
-    val setup = state.document.pageSetup
     val pageMarginDp = when (state.viewMode) {
         EditorViewMode.PRINT -> (setup.effLeftPt() * 0.35f).coerceIn(14f, 38f).dp
         EditorViewMode.MOBILE -> 14.dp
@@ -434,7 +472,7 @@ fun EditorScreen(
                             )
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "${setup.pageSize.label} • ${state.stats.words}w • p.${state.stats.estimatedPages} • ${if (state.isSaving) "…" else state.lastSavedLabel}",
+                                    text = "${setup.pageSize.label} • ${state.stats.words}w • p.${clampedActivePageIdx + 1}/$unifiedTotalPages • ${if (state.isSaving) "…" else state.lastSavedLabel}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -458,6 +496,18 @@ fun EditorScreen(
                                 contentDescription = s.inkMode,
                                 tint = if (state.toolMode == EditorToolMode.INK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             )
+                        }
+                        if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
+                            IconButton(
+                                onClick = { showThumbnailStrip = !showThumbnailStrip },
+                                modifier = Modifier.testTag("editor_pages_strip_toggle"),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ViewCarousel,
+                                    contentDescription = "Pages thumbnail strip",
+                                    tint = if (showThumbnailStrip) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                         IconButton(onClick = { viewModel.setShowPreviewScreen(true) }, modifier = Modifier.testTag("editor_preview_button")) {
                             Icon(Icons.Outlined.Preview, contentDescription = s.preview)
@@ -531,6 +581,20 @@ fun EditorScreen(
                     }
 
                     HorizontalDivider(thickness = 0.75.dp, color = extraColors.subtleDivider)
+
+                    if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
+                        PageThumbnailStrip(
+                            visible = showThumbnailStrip,
+                            pageSlices = pageSlices,
+                            blocks = state.document.blocks,
+                            setup = setup,
+                            activePageIndex = clampedActivePageIdx,
+                            defaultPaperColor = pagePaper,
+                            onJumpToPage = { idx -> viewModel.jumpToPageNumber(idx + 1, pageSlices) },
+                            onAddBlankPage = { viewModel.addBlankPageAfter(pageSlices.lastIndex, pageSlices) },
+                            onOpenPageManager = { showPageManager = true },
+                        )
+                    }
                 }
             }
 
@@ -618,10 +682,7 @@ fun EditorScreen(
                         val mLeftFrac = (setup.effLeftPt() / effW).coerceIn(0.02f, 0.3f)
                         val mRightFrac = ((effW - setup.effRightPt()) / effW).coerceIn(0.7f, 0.98f)
 
-                        val pageSlices = remember(state.document.blocks, setup, state.document.footnotes.size) {
-                            paginateBlocks(state.document.blocks, setup, state.document.footnotes.size)
-                        }
-                        val totalPagesCount = pageSlices.size.coerceAtLeast(1)
+                        val totalPagesCount = unifiedTotalPages
 
                         Box(
                             modifier = Modifier
@@ -655,7 +716,12 @@ fun EditorScreen(
                                     val hideHf = pSetup.differentFirstPage && pNum == 1
                                     val hasCustomDesign = setup.pageDesignOverrides.containsKey(pIdx)
 
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            pageOffsetsY[pIdx] = coords.positionInParent().y.toInt()
+                                        },
+                                    ) {
                                         // Subtle per-page label & design customization trigger
                                         Row(
                                             modifier = Modifier
@@ -667,7 +733,11 @@ fun EditorScreen(
                                             Text(
                                                 text = "Page $pNum / $totalPagesCount" + if (hasCustomDesign) " • Custom" else "",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (state.activePdfPageIndex == pIdx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = if (clampedActivePageIdx == pIdx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { showPageManager = true }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                             )
                                             Surface(
                                                 shape = RoundedCornerShape(12.dp),
@@ -698,16 +768,18 @@ fun EditorScreen(
                                             }
                                         }
 
+                                        // STRICT FIXED-HEIGHT PAGE SHEET (no stretching past physical A4/Letter/Legal/A5 height!)
                                         Surface(
                                             color = pPaper,
                                             shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier
                                                 .width(pageWidthDp)
-                                                .heightIn(min = pageHeightDp)
+                                                .height(pageHeightDp)
+                                                .clip(RoundedCornerShape(4.dp))
                                                 .shadow(4.dp, RoundedCornerShape(4.dp))
                                                 .clickable { viewModel.setActivePdfPageIndex(pIdx) },
                                         ) {
-                                            Box(modifier = Modifier.fillMaxWidth().heightIn(min = pageHeightDp)) {
+                                            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                                                 // Per-page decorations (inherits Page 1 by default, customizable per page!)
                                                 StationeryAndBorderBackground(
                                                     stationery = pSetup.stationery,
@@ -734,11 +806,10 @@ fun EditorScreen(
                                                     }
                                                 }
 
-                                                // Proportional-Margin Content Column for this specific page slice
+                                                // Proportional-Margin Fixed-Height Content Column
                                                 Column(
                                                     modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = pageHeightDp)
+                                                        .fillMaxSize()
                                                         .padding(start = mLeftDp, end = mRightDp, top = mTopDp, bottom = mBottomDp),
                                                 ) {
                                                     if (!hideHf && pSetup.headerText.isNotBlank()) {
@@ -749,75 +820,128 @@ fun EditorScreen(
                                                         }
                                                     }
 
-                                                    slice.blockIndices.forEach { idx ->
-                                                        val block = state.document.blocks[idx]
-                                                        val isAct = state.activeBlockId == block.id
-                                                        val selectBlk = {
-                                                            viewModel.setActivePdfPageIndex(pIdx)
-                                                            viewModel.onBlockFocused(block.id, TextRange.Zero)
-                                                        }
-                                                        when (block) {
-                                                            is DocBlock.Paragraph -> ParagraphBlockItem(
-                                                                block = block,
-                                                                numberIndex = listNumbers[idx],
-                                                                lineNumber = lineNumbers[idx],
-                                                                showLineNumbers = setup.showLineNumbers,
-                                                                dimmed = state.focusMode && !isAct,
-                                                                inkColor = pInk,
-                                                                mutedInkColor = pMuted,
-                                                                zoomScale = ptScale,
-                                                                matches = state.findMatches,
-                                                                activeMatch = activeMatch,
-                                                                requestFocus = state.focusBlockId == block.id,
-                                                                isFirstBlock = idx == 0,
-                                                                onFocusConsumed = viewModel::consumeFocusRequest,
-                                                                onFocused = { sel ->
-                                                                    viewModel.setActivePdfPageIndex(pIdx)
-                                                                    viewModel.onBlockFocused(block.id, sel)
-                                                                },
-                                                                onTextChange = { text, sel -> viewModel.onParagraphTextChange(block.id, text, sel) },
-                                                                onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
-                                                                onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
-                                                                isActive = isAct,
-                                                            )
-                                                            is DocBlock.Table -> TableBlockItem(
-                                                                block = block, isActive = isAct, inkColor = pInk, zoomScale = ptScale.coerceIn(0.6f, 1.5f),
-                                                                onSelect = selectBlk,
-                                                                onCellChange = { r, c, t -> viewModel.updateTableCell(block.id, r, c, t) },
-                                                                onAddRow = { viewModel.addTableRow(block.id) },
-                                                                onDuplicateRow = { viewModel.duplicateLastTableRow(block.id) },
-                                                                onAddCol = { viewModel.addTableColumn(block.id) },
-                                                                onRemoveRow = { viewModel.removeTableRow(block.id) },
-                                                                onRemoveCol = { viewModel.removeTableColumn(block.id) },
-                                                                onSortCol = { col, asc -> viewModel.sortTable(block.id, col, asc) },
-                                                                onAddAutoSum = { viewModel.addAutoSumRow(block.id) },
-                                                                onCycleStyle = { viewModel.cycleTableStyle(block.id) },
-                                                                onMoveUp = { viewModel.moveBlockUp(block.id) },
-                                                                onMoveDown = { viewModel.moveBlockDown(block.id) },
-                                                                onDelete = { viewModel.deleteBlock(block.id) },
-                                                            )
-                                                            is DocBlock.Image -> ImageBlockItem(
-                                                                block = block, isActive = isAct, mutedInkColor = pMuted, onSelect = selectBlk,
-                                                                onWidthChange = { viewModel.updateImageWidth(block.id, it) },
-                                                                onCaptionChange = { viewModel.updateImageCaption(block.id, it) },
-                                                                onAlignChange = { viewModel.updateImageAlign(block.id, it) },
-                                                                onFilterChange = { viewModel.updateImageFilter(block.id, it) },
-                                                                onRotate90 = { viewModel.rotateImage90(block.id) },
-                                                                onToggleBorder = { viewModel.toggleImageBorder(block.id) },
-                                                                onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
-                                                                onDelete = { viewModel.deleteBlock(block.id) },
-                                                                onCrop = { cropBlockTarget = block },
-                                                            )
-                                                            is DocBlock.Divider -> DividerBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.PageBreak -> PageBreakBlockItem(isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.Chart -> ChartBlockItem(block, isAct, pInk, pMuted, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.Diagram -> DiagramBlockItem(block, isAct, pInk, pMuted, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.Equation -> EquationBlockItem(block, isAct, pInk, pMuted, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, pInk, pMuted, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                            is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, pInk, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .fillMaxWidth()
+                                                            .clipToBounds(),
+                                                    ) {
+                                                        slice.fragments.forEach { frag ->
+                                                            when (frag) {
+                                                                is PageFragment.ParagraphSlice -> {
+                                                                    val idx = frag.blockIndex
+                                                                    val block = state.document.blocks.getOrNull(idx) as? DocBlock.Paragraph
+                                                                    if (block != null) {
+                                                                        val isAct = state.activeBlockId == block.id
+                                                                        val targetSlice = state.focusSliceTarget
+                                                                        val shouldFocusSlice = targetSlice != null &&
+                                                                            targetSlice.blockId == block.id &&
+                                                                            targetSlice.globalCursorOffset >= frag.startChar &&
+                                                                            (targetSlice.globalCursorOffset < frag.endChar || frag.isLastSlice)
+                                                                        ParagraphSliceItem(
+                                                                            block = block,
+                                                                            slice = frag,
+                                                                            numberIndex = listNumbers[idx],
+                                                                            lineNumber = lineNumbers[idx],
+                                                                            showLineNumbers = setup.showLineNumbers,
+                                                                            dimmed = state.focusMode && !isAct,
+                                                                            inkColor = pInk,
+                                                                            mutedInkColor = pMuted,
+                                                                            zoomScale = ptScale,
+                                                                            matches = state.findMatches,
+                                                                            activeMatch = activeMatch,
+                                                                            requestFocus = shouldFocusSlice,
+                                                                            requestedGlobalCursor = if (shouldFocusSlice) targetSlice?.globalCursorOffset else null,
+                                                                            isFirstBlock = idx == 0,
+                                                                            onFocusConsumed = viewModel::consumeFocusSliceTarget,
+                                                                            onFocused = { sel ->
+                                                                                viewModel.setActivePdfPageIndex(pIdx)
+                                                                                viewModel.onBlockFocused(block.id, sel)
+                                                                            },
+                                                                            onSliceTextChange = { text, localSel ->
+                                                                                viewModel.onParagraphSliceTextChange(block.id, frag.startChar, frag.endChar, text, localSel)
+                                                                            },
+                                                                            onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
+                                                                            onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
+                                                                            isActive = isAct,
+                                                                        )
+                                                                    }
+                                                                }
+                                                                is PageFragment.WholeBlock -> {
+                                                                    val idx = frag.blockIndex
+                                                                    val block = state.document.blocks.getOrNull(idx)
+                                                                    if (block != null) {
+                                                                        val isAct = state.activeBlockId == block.id
+                                                                        val selectBlk = {
+                                                                            viewModel.setActivePdfPageIndex(pIdx)
+                                                                            viewModel.onBlockFocused(block.id, TextRange.Zero)
+                                                                        }
+                                                                        when (block) {
+                                                                            is DocBlock.Paragraph -> ParagraphBlockItem(
+                                                                                block = block,
+                                                                                numberIndex = listNumbers[idx],
+                                                                                lineNumber = lineNumbers[idx],
+                                                                                showLineNumbers = setup.showLineNumbers,
+                                                                                dimmed = state.focusMode && !isAct,
+                                                                                inkColor = pInk,
+                                                                                mutedInkColor = pMuted,
+                                                                                zoomScale = ptScale,
+                                                                                matches = state.findMatches,
+                                                                                activeMatch = activeMatch,
+                                                                                requestFocus = state.focusBlockId == block.id,
+                                                                                isFirstBlock = idx == 0,
+                                                                                onFocusConsumed = viewModel::consumeFocusRequest,
+                                                                                onFocused = { sel ->
+                                                                                    viewModel.setActivePdfPageIndex(pIdx)
+                                                                                    viewModel.onBlockFocused(block.id, sel)
+                                                                                },
+                                                                                onTextChange = { text, sel -> viewModel.onParagraphTextChange(block.id, text, sel) },
+                                                                                onMergeWithPrevious = { viewModel.mergeWithPrevious(block.id) },
+                                                                                onToggleChecklist = { viewModel.toggleChecklistItem(block.id) },
+                                                                                isActive = isAct,
+                                                                            )
+                                                                            is DocBlock.Table -> TableBlockItem(
+                                                                                block = block, isActive = isAct, inkColor = pInk, zoomScale = ptScale.coerceIn(0.6f, 1.5f),
+                                                                                onSelect = selectBlk,
+                                                                                onCellChange = { r, c, t -> viewModel.updateTableCell(block.id, r, c, t) },
+                                                                                onAddRow = { viewModel.addTableRow(block.id) },
+                                                                                onDuplicateRow = { viewModel.duplicateLastTableRow(block.id) },
+                                                                                onAddCol = { viewModel.addTableColumn(block.id) },
+                                                                                onRemoveRow = { viewModel.removeTableRow(block.id) },
+                                                                                onRemoveCol = { viewModel.removeTableColumn(block.id) },
+                                                                                onSortCol = { col, asc -> viewModel.sortTable(block.id, col, asc) },
+                                                                                onAddAutoSum = { viewModel.addAutoSumRow(block.id) },
+                                                                                onCycleStyle = { viewModel.cycleTableStyle(block.id) },
+                                                                                onMoveUp = { viewModel.moveBlockUp(block.id) },
+                                                                                onMoveDown = { viewModel.moveBlockDown(block.id) },
+                                                                                onDelete = { viewModel.deleteBlock(block.id) },
+                                                                            )
+                                                                            is DocBlock.Image -> ImageBlockItem(
+                                                                                block = block, isActive = isAct, mutedInkColor = pMuted, onSelect = selectBlk,
+                                                                                onWidthChange = { viewModel.updateImageWidth(block.id, it) },
+                                                                                onCaptionChange = { viewModel.updateImageCaption(block.id, it) },
+                                                                                onAlignChange = { viewModel.updateImageAlign(block.id, it) },
+                                                                                onFilterChange = { viewModel.updateImageFilter(block.id, it) },
+                                                                                onRotate90 = { viewModel.rotateImage90(block.id) },
+                                                                                onToggleBorder = { viewModel.toggleImageBorder(block.id) },
+                                                                                onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(block.id) },
+                                                                                onDelete = { viewModel.deleteBlock(block.id) },
+                                                                                onCrop = { cropBlockTarget = block },
+                                                                            )
+                                                                            is DocBlock.Divider -> DividerBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.PageBreak -> PageBreakBlockItem(isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.Chart -> ChartBlockItem(block, isAct, pInk, pMuted, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.Diagram -> DiagramBlockItem(block, isAct, pInk, pMuted, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.Equation -> EquationBlockItem(block, isAct, pInk, pMuted, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, pInk, pMuted, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                            is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, pInk, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
 
@@ -837,15 +961,14 @@ fun EditorScreen(
                                                     }
 
                                                     if (!hideHf && (pSetup.footerText.isNotBlank() || pSetup.showPageNumbers)) {
-                                                        Spacer(Modifier.weight(1f, fill = true))
                                                         val pgLabel = when (pSetup.pageNumberFormat) {
                                                             PageNumberFormat.SIMPLE -> "$pNum"
                                                             PageNumberFormat.PAGE_OF_N -> "$pNum / $totalPagesCount"
                                                             PageNumberFormat.ROMAN -> romanPageLabel(pNum)
                                                         }
-                                                        Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                                        Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                                                             HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
-                                                            Spacer(Modifier.height(4.dp))
+                                                            Spacer(Modifier.height(3.dp))
                                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                                 Text(pSetup.footerText, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = pMuted.copy(alpha = 0.8f))
                                                                 if (pSetup.showPageNumbers) Text(pgLabel, fontSize = (9.5f * ptScale).coerceIn(7f, 15f).sp, color = pMuted.copy(alpha = 0.8f))
@@ -991,10 +1114,10 @@ fun EditorScreen(
                     )
                 }
 
-                // Quick Undo / Redo / Page-Jump / Zoom Floating Pill
+                // Quick Undo / Redo / Page-Jump / Zoom Floating Pill (unified real page count!)
                 if (!state.ribbonExpanded && selectedOverlay == null && state.viewMode != EditorViewMode.READING) {
-                    val totalPages = state.stats.estimatedPages.coerceAtLeast(1)
-                    val curPage = (state.activePdfPageIndex + 1).coerceIn(1, totalPages)
+                    val totalPages = unifiedTotalPages
+                    val curPage = (clampedActivePageIdx + 1).coerceIn(1, totalPages)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -1012,16 +1135,31 @@ fun EditorScreen(
                             IconButton(onClick = viewModel::redo, enabled = state.canRedo) {
                                 Icon(Icons.AutoMirrored.Outlined.Redo, s.redo, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { viewModel.jumpToPageNumber((curPage - 1).coerceAtLeast(1)) }, enabled = curPage > 1) {
+                            IconButton(
+                                onClick = { viewModel.jumpToPageNumber((curPage - 1).coerceAtLeast(1), pageSlices) },
+                                enabled = curPage > 1,
+                            ) {
                                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Prev page", modifier = Modifier.size(18.dp))
                             }
                             Text(
                                 text = "$curPage/$totalPages",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 2.dp),
+                                color = if (showThumbnailStrip) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
+                                            showThumbnailStrip = !showThumbnailStrip
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("floating_page_counter"),
                             )
-                            IconButton(onClick = { viewModel.jumpToPageNumber((curPage + 1).coerceAtMost(totalPages)) }, enabled = curPage < totalPages) {
+                            IconButton(
+                                onClick = { viewModel.jumpToPageNumber((curPage + 1).coerceAtMost(totalPages), pageSlices) },
+                                enabled = curPage < totalPages,
+                            ) {
                                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next page", modifier = Modifier.size(18.dp))
                             }
                             TextButton(onClick = { viewModel.setZoom(if (state.zoomPercent != 1f) 1f else 1.25f) }) {
@@ -1115,11 +1253,28 @@ fun EditorScreen(
     designEditPageIndex?.let { pgIdx ->
         PageDesignDialog(
             pageIndex = pgIdx,
+            totalPages = unifiedTotalPages,
             baseSetup = setup,
             onDismiss = { designEditPageIndex = null },
             onApplyThisPage = { ov -> viewModel.updatePageDesignOverride(pgIdx, ov) },
+            onApplyToTargets = { targets, ov -> viewModel.applyPageDesignToTargets(targets, ov) },
             onApplyAllPages = { newBase -> viewModel.applyPageDesignToAll(newBase) },
             onResetToDefault = { viewModel.resetPageDesignOverride(pgIdx) },
+        )
+    }
+    if (showPageManager) {
+        PageManagerDialog(
+            pageSlices = pageSlices,
+            blocks = state.document.blocks,
+            setup = setup,
+            activePageIndex = clampedActivePageIdx,
+            onJumpToPage = { idx -> viewModel.jumpToPageNumber(idx + 1, pageSlices) },
+            onAddBlankAfter = { idx -> viewModel.addBlankPageAfter(idx, pageSlices) },
+            onDuplicatePage = { idx -> viewModel.duplicatePage(idx, pageSlices) },
+            onMovePage = { from, to -> viewModel.movePage(from, to, pageSlices) },
+            onDeletePage = { idx -> viewModel.deletePage(idx, pageSlices) },
+            onEditPageDesign = { idx -> designEditPageIndex = idx },
+            onDismiss = { showPageManager = false },
         )
     }
 

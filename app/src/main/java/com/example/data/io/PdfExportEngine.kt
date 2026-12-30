@@ -14,18 +14,8 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
-import android.text.Layout
-import android.text.SpannableString
-import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.BackgroundColorSpan
-import android.text.style.ForegroundColorSpan
-import android.text.style.StrikethroughSpan
-import android.text.style.StyleSpan
-import android.text.style.SubscriptSpan
-import android.text.style.SuperscriptSpan
-import android.text.style.UnderlineSpan
 import com.example.data.model.ChartType
 import com.example.data.model.CoverStyle
 import com.example.data.model.DiagramType
@@ -143,6 +133,13 @@ object PdfExportEngine {
         val defaultInk = if (isDark(pageBg)) Color.parseColor("#E3E7EE") else Color.parseColor("#1F242D")
         val mutedInk = if (isDark(pageBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
 
+        val estimatedTotalPages = com.example.ui.editor.paginateBlocks(
+            blocks = doc.blocks,
+            setup = setup,
+            footnoteCount = doc.footnotes.size,
+            context = context,
+        ).size.coerceAtLeast(1)
+
         fun decoratePage(c: Canvas, pNum: Int) {
             val pSetup = setup.effectiveForPage(pNum - 1)
             val pBg = pSetup.pageColorArgb ?: Color.WHITE
@@ -188,9 +185,10 @@ object PdfExportEngine {
                 val fy = pageH - mBottom + 14f
                 if (pSetup.footerText.isNotBlank()) c.drawText(pSetup.footerText, mLeft, fy, fp)
                 if (pSetup.showPageNumbers) {
+                    val totalDisplay = maxOf(estimatedTotalPages, pNum)
                     val label = when (pSetup.pageNumberFormat) {
                         PageNumberFormat.SIMPLE -> "$pNum"
-                        PageNumberFormat.PAGE_OF_N -> "Page $pNum"
+                        PageNumberFormat.PAGE_OF_N -> "$pNum / $totalDisplay"
                         PageNumberFormat.ROMAN -> toRoman(pNum).lowercase()
                     }
                     c.drawText(label, pageW - mRight - fp.measureText(label), fy, fp)
@@ -256,102 +254,118 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.Paragraph -> {
-                    val indentPx = block.indentLevel * 16f + if (block.listType != ListType.NONE) 14f else 0f
-                    val drawW = (colW - indentPx).toInt().coerceAtLeast(48)
-                    val baseSize = block.defaultFontSizeSp.coerceIn(8f, 42f)
-                    val isBoldDef = block.kind.isBoldDefault
-                    val isItalicDef = block.kind == ParagraphKind.QUOTE
-                    val baseTf = com.example.ui.theme.resolveAndroidTypeface(
+                    val isQuoteOrCallout = block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT
+                    val indentPx = block.indentLevel * 16f + block.firstLineIndentDp +
+                        (if (block.listType != ListType.NONE) 14f else 0f) +
+                        (if (isQuoteOrCallout) 10f else 0f)
+                    val drawW = (colW - indentPx - 8f).toInt().coerceAtLeast(48)
+                    val baseSize = block.defaultFontSizeSp.coerceIn(8f, 44f)
+                    val pInkSetup = setup.effectiveForPage(pageNumber - 1)
+                    val pBg = pInkSetup.pageColorArgb ?: Color.WHITE
+                    val pInk = if (isDark(pBg)) Color.parseColor("#E3E7EE") else Color.parseColor("#1F242D")
+                    val pMuted = if (isDark(pBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
+
+                    val layout = com.example.ui.editor.ParagraphLayoutHelper.buildStaticLayout(
                         context = context,
-                        key = if (block.kind == ParagraphKind.CODE) "JetBrains Mono" else block.defaultFontFamily,
-                        bold = isBoldDef,
-                        italic = isItalicDef,
+                        block = block,
+                        drawW = drawW,
+                        defaultInk = pInk,
+                        mutedInk = pMuted,
                     )
-                    val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = if (block.kind == ParagraphKind.SUBTITLE) mutedInk else defaultInk
+
+                    val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = pInk
                         textSize = baseSize
-                        typeface = baseTf
+                        typeface = com.example.ui.theme.resolveAndroidTypeface(
+                            context = context,
+                            key = if (block.kind == ParagraphKind.CODE) "JetBrains Mono" else block.defaultFontFamily,
+                            bold = block.kind.isBoldDefault,
+                            italic = block.kind == ParagraphKind.QUOTE,
+                        )
                     }
-
-                    val txt = block.text.ifEmpty { " " }
-                    val sp = SpannableString(txt)
-                    // Inject bundled Bengali TypefaceSpan for crisp Bengali conjunct rendering in PDF
-                    val spec = com.example.ui.theme.resolveFontSpec(block.defaultFontFamily)
-                    if (!spec.supportsBengali) {
-                        var bi = 0
-                        val bnTf = com.example.ui.theme.resolveBengaliTypeface(context, block.defaultFontFamily, isBoldDef, isItalicDef)
-                        while (bi < txt.length) {
-                            if (com.example.ui.theme.isBengaliChar(txt[bi])) {
-                                val bs = bi
-                                while (bi < txt.length && (com.example.ui.theme.isBengaliChar(txt[bi]) || txt[bi] == '\u200C' || txt[bi] == '\u200D')) bi++
-                                sp.setSpan(CustomTypefaceSpan(bnTf), bs, bi, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            } else bi++
-                        }
-                    }
-                    block.spans.forEach { span ->
-                        val s = span.start.coerceIn(0, txt.length)
-                        val e = span.end.coerceIn(s, txt.length)
-                        if (e > s) {
-                            val st = span.style
-                            if (st.fontFamily != null) {
-                                val runText = txt.substring(s, e)
-                                val tf = if (!com.example.ui.theme.resolveFontSpec(st.fontFamily).supportsBengali && runText.any { ch -> com.example.ui.theme.isBengaliChar(ch) }) {
-                                    com.example.ui.theme.resolveBengaliTypeface(context, st.fontFamily, st.bold, st.italic)
-                                } else {
-                                    com.example.ui.theme.resolveAndroidTypeface(context, st.fontFamily, st.bold, st.italic)
-                                }
-                                sp.setSpan(CustomTypefaceSpan(tf), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            } else if (st.bold && st.italic) sp.setSpan(StyleSpan(Typeface.BOLD_ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            else if (st.bold) sp.setSpan(StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            else if (st.italic) sp.setSpan(StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.underline) sp.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.strikethrough) sp.setSpan(StrikethroughSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.superscript) sp.setSpan(SuperscriptSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.subscript) sp.setSpan(SubscriptSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.colorArgb != null) sp.setSpan(ForegroundColorSpan(st.colorArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.highlightArgb != null && (st.highlightArgb ushr 24) > 0) sp.setSpan(BackgroundColorSpan(st.highlightArgb), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (st.fontSizeSp != null) sp.setSpan(android.text.style.AbsoluteSizeSpan(st.fontSizeSp.toInt(), false), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        }
-                    }
-                    val layout = StaticLayout.Builder.obtain(sp, 0, sp.length, tp, drawW)
-                        .setAlignment(when (block.align) {
-                            DocAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
-                            DocAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
-                            else -> Layout.Alignment.ALIGN_NORMAL
-                        })
-                        .setLineSpacing(0f, block.lineSpacingMultiplier)
-                        .setIncludePad(false)
-                        .build()
-                    val bh = layout.height.toFloat()
-                    if (y + bh > bottomLimit && y > topLimit + 4f) advanceColumnOrPage()
-                    val drawX = mLeft + curCol * (colW + colGap)
-
-                    if (setup.showLineNumbers && block.text.isNotBlank()) {
-                        val lnp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk.let { Color.argb(140, Color.red(it), Color.green(it), Color.blue(it)) }; textSize = 8f }
-                        canvas.drawText("$lineNumberCounter", (drawX - 18f).coerceAtLeast(6f), y + baseSize, lnp)
-                        lineNumberCounter++
-                    }
-
-                    if (block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT) {
-                        if (block.kind == ParagraphKind.CALLOUT) canvas.drawRoundRect(RectF(drawX, y - 3f, drawX + colW, y + bh + 4f), 6f, 6f, Paint().apply { color = Color.argb(24, 43, 87, 154) })
-                        canvas.drawRect(drawX, y, drawX + 3f, y + bh, Paint().apply { color = Color.parseColor("#2B579A") })
-                    } else if (block.shadingColorArgb != null && (block.shadingColorArgb ushr 24) > 0) {
-                        canvas.drawRect(drawX, y - 2f, drawX + colW, y + bh + 2f, Paint().apply { color = block.shadingColorArgb })
-                    }
-
                     val prefix = when (block.listType) {
                         ListType.BULLET -> block.bulletGlyph.glyph
                         ListType.NUMBERED -> "$numberedCounter."
                         ListType.CHECKLIST -> if (block.isChecked) "☑" else "☐"
                         ListType.NONE -> null
                     }
-                    if (prefix != null) canvas.drawText(prefix, drawX + block.indentLevel * 16f, y + baseSize, tp)
 
-                    canvas.save()
-                    canvas.translate(drawX + indentPx + if (block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT) 10f else 0f, y)
-                    layout.draw(canvas)
-                    canvas.restore()
-                    y += bh + block.spaceAfterDp.coerceAtLeast(3f)
+                    val lineCount = layout.lineCount.coerceAtLeast(1)
+                    val spaceBefore = block.spaceBeforeDp
+                    if (y > topLimit + 4f && y + spaceBefore + layout.getLineBottom(0) > bottomLimit) {
+                        advanceColumnOrPage()
+                    } else if (y > topLimit + 4f) {
+                        y += spaceBefore
+                    }
+
+                    // Line-by-line band rendering prevents clipping of multi-page paragraphs!
+                    var lineIdx = 0
+                    while (lineIdx < lineCount) {
+                        val bandStart = lineIdx
+                        val bandTopInLayout = layout.getLineTop(bandStart).toFloat()
+                        val firstLineH = (layout.getLineBottom(bandStart) - layout.getLineTop(bandStart)).toFloat().coerceAtLeast(1f)
+
+                        if (y > topLimit + 4f && y + firstLineH > bottomLimit) {
+                            advanceColumnOrPage()
+                            continue
+                        }
+
+                        var bandEnd = bandStart
+                        while (bandEnd < lineCount) {
+                            val candH = layout.getLineBottom(bandEnd).toFloat() - bandTopInLayout
+                            if (bandEnd > bandStart && y + candH > bottomLimit) break
+                            bandEnd++
+                        }
+
+                        val bandBotInLayout = layout.getLineBottom(bandEnd - 1).toFloat()
+                        val bandH = (bandBotInLayout - bandTopInLayout).coerceAtLeast(1f)
+                        val drawX = mLeft + curCol * (colW + colGap)
+                        val bandY = y
+
+                        val curSetup = setup.effectiveForPage(pageNumber - 1)
+                        val curDark = isDark(curSetup.pageColorArgb ?: Color.WHITE)
+                        val curMuted = if (curDark) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
+
+                        if (setup.showLineNumbers && block.text.isNotBlank() && bandStart == 0) {
+                            val lnp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.argb(140, Color.red(curMuted), Color.green(curMuted), Color.blue(curMuted))
+                                textSize = 8f
+                            }
+                            canvas.drawText("$lineNumberCounter", (drawX - 18f).coerceAtLeast(6f), bandY + baseSize, lnp)
+                            lineNumberCounter++
+                        }
+
+                        if (isQuoteOrCallout) {
+                            if (block.kind == ParagraphKind.CALLOUT) {
+                                canvas.drawRoundRect(
+                                    RectF(drawX, bandY - 2f, drawX + colW, bandY + bandH + 3f),
+                                    6f, 6f, Paint().apply { color = Color.argb(24, 43, 87, 154) },
+                                )
+                            }
+                            canvas.drawRect(drawX, bandY, drawX + 3f, bandY + bandH, Paint().apply { color = Color.parseColor("#2B579A") })
+                        } else if (block.shadingColorArgb != null && (block.shadingColorArgb ushr 24) > 0) {
+                            canvas.drawRect(drawX, bandY - 1f, drawX + colW, bandY + bandH + 1f, Paint().apply { color = block.shadingColorArgb })
+                        } else if (block.kind == ParagraphKind.CODE) {
+                            canvas.drawRect(drawX, bandY - 1f, drawX + colW, bandY + bandH + 1f, Paint().apply { color = Color.argb(16, 128, 138, 155) })
+                        }
+
+                        if (prefix != null && bandStart == 0) {
+                            canvas.drawText(prefix, drawX + block.indentLevel * 16f, bandY + baseSize, markerPaint)
+                        }
+
+                        canvas.save()
+                        canvas.translate(drawX + indentPx, bandY - bandTopInLayout)
+                        canvas.clipRect(-4f, bandTopInLayout, drawW + 6f, bandBotInLayout)
+                        layout.draw(canvas)
+                        canvas.restore()
+
+                        y = bandY + bandH
+                        lineIdx = bandEnd
+                        if (lineIdx < lineCount) {
+                            advanceColumnOrPage()
+                        }
+                    }
+                    y += block.spaceAfterDp.coerceAtLeast(3f)
                 }
 
                 is DocBlock.Table -> {
@@ -671,18 +685,5 @@ object PdfExportEngine {
 
     private fun isDark(argb: Int): Boolean {
         return (0.299 * Color.red(argb) + 0.587 * Color.green(argb) + 0.114 * Color.blue(argb)) < 120.0
-    }
-}
-
-private class CustomTypefaceSpan(private val newType: Typeface) : android.text.style.MetricAffectingSpan() {
-    override fun updateDrawState(tp: TextPaint) { apply(tp, newType) }
-    override fun updateMeasureState(tp: TextPaint) { apply(tp, newType) }
-    private fun apply(paint: Paint, tf: Typeface) {
-        val old = paint.typeface
-        val oldStyle = old?.style ?: 0
-        val fake = oldStyle and tf.style.inv()
-        if ((fake and Typeface.BOLD) != 0) paint.isFakeBoldText = true
-        if ((fake and Typeface.ITALIC) != 0) paint.textSkewX = -0.25f
-        paint.typeface = tf
     }
 }
