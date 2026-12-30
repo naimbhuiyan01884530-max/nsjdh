@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -101,7 +100,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -116,9 +114,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -126,8 +126,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.io.PdfStudioEngine
 import com.example.data.local.ExportFormat
@@ -778,7 +781,7 @@ fun EditorScreen(
                     val basePdfW = (maxWidth - 24.dp).coerceIn(240.dp, 760.dp)
                     val scaledPdfW = (basePdfW * state.zoomPercent).coerceIn(180.dp, 1800.dp)
                     val listWidth = maxOf(maxWidth, scaledPdfW + 24.dp)
-                    val outerMod = if (scaledPdfW > maxWidth) {
+                    val outerMod = if (scaledPdfW + 24.dp > maxWidth) {
                         Modifier.fillMaxSize().horizontalScroll(pageHScrollState, enabled = state.toolMode != EditorToolMode.INK)
                     } else Modifier.fillMaxSize()
 
@@ -829,21 +832,17 @@ fun EditorScreen(
                                             ) { Text("Focus", fontSize = 11.sp) }
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier.size(scaledPdfW, scaledPdfH),
-                                        contentAlignment = Alignment.Center,
+                                    FixedScalePageLayout(
+                                        logicalWidth = basePdfW,
+                                        logicalHeight = basePdfH,
+                                        scale = pdfScale,
                                     ) {
                                         Surface(
                                             color = Color.White,
                                             shape = RoundedCornerShape(6.dp),
+                                            shadowElevation = 3.dp,
                                             modifier = Modifier
-                                                .requiredSize(basePdfW, basePdfH)
-                                                .graphicsLayer {
-                                                    scaleX = pdfScale
-                                                    scaleY = pdfScale
-                                                    transformOrigin = TransformOrigin.Center
-                                                }
-                                                .shadow(3.dp, RoundedCornerShape(6.dp))
+                                                .fillMaxSize()
                                                 .clickable { viewModel.setActivePdfPageIndex(pageIdx) },
                                         ) {
                                             Box(modifier = Modifier.fillMaxSize()) {
@@ -911,7 +910,7 @@ fun EditorScreen(
                             else pageSlices
                         }
 
-                        val outerScrollMod = if (scaledW > maxWidth) {
+                        val outerScrollMod = if (scaledW + 24.dp > maxWidth) {
                             Modifier.fillMaxSize().horizontalScroll(pageHScrollState, enabled = state.toolMode != EditorToolMode.INK)
                         } else Modifier.fillMaxSize()
 
@@ -1009,24 +1008,19 @@ fun EditorScreen(
                                             }
                                         }
 
-                                        // Outer scaled layout wrapper matching exact visual dimensions after GPU scale
-                                        Box(
-                                            modifier = Modifier.size(scaledW, scaledH),
-                                            contentAlignment = Alignment.Center,
+                                        // Rigid fixed physical-size page sheet (ptScale = 1f inside — ZERO reflow on zoom!)
+                                        // Custom Layout guarantees exact post-scale bounds (0,0)..(outWPx,outHPx) with zero shift/clipping.
+                                        FixedScalePageLayout(
+                                            logicalWidth = effW.dp,
+                                            logicalHeight = effH.dp,
+                                            scale = effectiveScale,
                                         ) {
-                                            // Rigid fixed physical-size page sheet (ptScale = 1f inside — ZERO reflow on zoom!)
                                             Surface(
                                                 color = pPaper,
                                                 shape = RoundedCornerShape(4.dp),
+                                                shadowElevation = 4.dp,
                                                 modifier = Modifier
-                                                    .requiredSize(effW.dp, effH.dp)
-                                                    .graphicsLayer {
-                                                        scaleX = effectiveScale
-                                                        scaleY = effectiveScale
-                                                        transformOrigin = TransformOrigin.Center
-                                                    }
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .shadow(4.dp, RoundedCornerShape(4.dp))
+                                                    .fillMaxSize()
                                                     .clickable { viewModel.setActivePdfPageIndex(pIdx) },
                                             ) {
                                                 Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
@@ -1854,3 +1848,37 @@ private fun romanPageLabel(n: Int): String {
     }
     return sb.toString()
 }
+
+/**
+ * Measures content at its exact fixed physical page dimensions ([logicalWidth] × [logicalHeight])
+ * and reports the exact uniformly scaled layout box so pages stay dead-center at every zoom level
+ * with zero internal reflow, zero negative placement offsets, and zero top-left clipping.
+ */
+@Composable
+private fun FixedScalePageLayout(
+    logicalWidth: Dp,
+    logicalHeight: Dp,
+    scale: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val logWPx = with(density) { logicalWidth.roundToPx() }.coerceAtLeast(1)
+    val logHPx = with(density) { logicalHeight.roundToPx() }.coerceAtLeast(1)
+    val outWPx = (logWPx * scale).roundToInt().coerceAtLeast(1)
+    val outHPx = (logHPx * scale).roundToInt().coerceAtLeast(1)
+    Layout(
+        content = content,
+        modifier = modifier,
+    ) { measurables, _ ->
+        val placeable = measurables.first().measure(Constraints.fixed(logWPx, logHPx))
+        layout(outWPx, outHPx) {
+            placeable.placeWithLayer(0, 0) {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0f)
+            }
+        }
+    }
+}
+
