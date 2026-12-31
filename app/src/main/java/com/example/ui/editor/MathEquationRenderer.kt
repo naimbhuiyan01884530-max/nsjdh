@@ -1,13 +1,16 @@
 package com.example.ui.editor
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -18,368 +21,212 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.example.data.model.EquationAlign
+import com.example.data.model.EquationBoxStyle
 import com.example.ui.theme.isBengaliChar
 import com.example.ui.theme.resolveBengaliTypeface
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.ceil
 import kotlin.math.max
-
-/**
- * AST nodes for lightweight offline textbook-grade math rendering.
- * Supports \frac{a}{b}, \sum_{l}^{u}, \prod_{l}^{u}, \int_{l}^{u}, \lim_{c},
- * \sqrt{x}, \sqrt[n]{x}, \mat{a,b;c,d}, superscripts ^{}, subscripts _{},
- * Greek/math symbols, and mixed Bengali/English text (including exam questions).
- */
-sealed class MathNode {
-    data class Row(val items: List<MathNode>) : MathNode()
-    data class TextRun(val text: String) : MathNode()
-    data class Fraction(val num: MathNode, val den: MathNode) : MathNode()
-    data class Script(val base: MathNode, val sub: MathNode?, val sup: MathNode?) : MathNode()
-    data class BigOp(val symbol: String, val lower: MathNode?, val upper: MathNode?, val isIntegral: Boolean = false) : MathNode()
-    data class Limit(val condition: MathNode?) : MathNode()
-    data class Root(val radicand: MathNode, val index: MathNode?) : MathNode()
-    data class Matrix(val rows: List<List<MathNode>>) : MathNode()
-}
-
-private val LatexSymbolMap = mapOf(
-    "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε",
-    "theta" to "θ", "lambda" to "λ", "mu" to "μ", "pi" to "π", "rho" to "ρ",
-    "sigma" to "σ", "tau" to "τ", "phi" to "φ", "omega" to "ω",
-    "Delta" to "Δ", "Gamma" to "Γ", "Theta" to "Θ", "Lambda" to "Λ", "Sigma" to "Σ", "Omega" to "Ω",
-    "pm" to "±", "mp" to "∓", "times" to "×", "div" to "÷", "cdot" to "·",
-    "neq" to "≠", "ne" to "≠", "leq" to "≤", "le" to "≤", "geq" to "≥", "ge" to "≥",
-    "approx" to "≈", "equiv" to "≡", "propto" to "∝", "infty" to "∞",
-    "to" to "→", "rightarrow" to "→", "leftarrow" to "←", "Rightarrow" to "⇒", "Leftrightarrow" to "⇔",
-    "partial" to "∂", "nabla" to "∇", "in" to "∈", "notin" to "∉", "subset" to "⊂",
-    "cup" to "∪", "cap" to "∩", "forall" to "∀", "exists" to "∃", "angle" to "∠", "deg" to "°",
-    "therefore" to "∴", "because" to "∵", "dots" to "…", "cdots" to "⋯",
-    "sin" to "sin", "cos" to "cos", "tan" to "tan", "cot" to "cot", "sec" to "sec", "csc" to "csc",
-    "log" to "log", "ln" to "ln", "exp" to "exp",
-)
-
-class MathParser(private val input: String) {
-    private var pos = 0
-
-    fun parse(): MathNode = parseRow(stopAtCloseBrace = false)
-
-    private fun parseRow(stopAtCloseBrace: Boolean): MathNode {
-        val items = mutableListOf<MathNode>()
-        while (pos < input.length) {
-            val ch = input[pos]
-            if (stopAtCloseBrace && ch == '}') {
-                pos++
-                break
-            }
-            if (ch == '}') {
-                pos++
-                continue
-            }
-            if (ch == '^' || ch == '_') {
-                val base = if (items.isNotEmpty()) items.removeAt(items.lastIndex) else MathNode.TextRun("")
-                var sub: MathNode? = null
-                var sup: MathNode? = null
-                while (pos < input.length && (input[pos] == '^' || input[pos] == '_')) {
-                    val isSup = input[pos] == '^'
-                    pos++
-                    val arg = parseScriptArg()
-                    if (isSup) sup = arg else sub = arg
-                }
-                items.add(MathNode.Script(base, sub, sup))
-                continue
-            }
-            items.add(parseAtom())
-        }
-        return when (items.size) {
-            0 -> MathNode.TextRun("")
-            1 -> items[0]
-            else -> MathNode.Row(items)
-        }
-    }
-
-    private fun parseAtom(): MathNode {
-        if (pos >= input.length) return MathNode.TextRun("")
-        val ch = input[pos]
-        if (ch == '{') {
-            pos++
-            return parseRow(stopAtCloseBrace = true)
-        }
-        if (ch == '\\') {
-            return parseCommand()
-        }
-        // Unicode big operators typed directly by the user
-        if (ch == '∑' || ch == '∏' || ch == '∫') {
-            pos++
-            return parseBigOpWithLimits(ch.toString(), isIntegral = ch == '∫')
-        }
-        if (ch == '√') {
-            pos++
-            skipSpaces()
-            val rad = if (pos < input.length && (input[pos] == '{' || input[pos] == '(')) {
-                if (input[pos] == '{') parseBracedGroup() else parseParenGroup()
-            } else {
-                parseSingleCharOrNumber()
-            }
-            return MathNode.Root(rad, null)
-        }
-        // Accumulate plain text run until a special char
-        val start = pos
-        while (pos < input.length) {
-            val c = input[pos]
-            if (c == '\\' || c == '{' || c == '}' || c == '^' || c == '_' || c == '∑' || c == '∏' || c == '∫' || c == '√') break
-            pos++
-        }
-        return MathNode.TextRun(input.substring(start, pos))
-    }
-
-    private fun parseCommand(): MathNode {
-        pos++ // skip '\'
-        if (pos >= input.length) return MathNode.TextRun("")
-        val cmdStart = pos
-        while (pos < input.length && input[pos].isLetter()) pos++
-        val cmd = input.substring(cmdStart, pos)
-        return when (cmd) {
-            "frac" -> {
-                val num = parseBracedOrAtom()
-                val den = parseBracedOrAtom()
-                MathNode.Fraction(num, den)
-            }
-            "sum" -> parseBigOpWithLimits("∑", isIntegral = false)
-            "prod" -> parseBigOpWithLimits("∏", isIntegral = false)
-            "int" -> parseBigOpWithLimits("∫", isIntegral = true)
-            "lim" -> {
-                skipSpaces()
-                val cond = if (pos < input.length && input[pos] == '_') {
-                    pos++
-                    parseScriptArg()
-                } else null
-                MathNode.Limit(cond)
-            }
-            "sqrt" -> {
-                skipSpaces()
-                var idxNode: MathNode? = null
-                if (pos < input.length && input[pos] == '[') {
-                    pos++
-                    val s = pos
-                    while (pos < input.length && input[pos] != ']') pos++
-                    val idxText = input.substring(s, pos)
-                    if (pos < input.length && input[pos] == ']') pos++
-                    idxNode = MathParser(idxText).parse()
-                }
-                val rad = parseBracedOrAtom()
-                MathNode.Root(rad, idxNode)
-            }
-            "mat", "pmatrix", "bmatrix" -> {
-                val raw = readRawBraced()
-                val rowStrings = raw.split(';').map { it.trim() }.filter { it.isNotEmpty() }
-                val rows = rowStrings.map { r ->
-                    r.split(',').map { c -> MathParser(c.trim()).parse() }
-                }
-                if (rows.isEmpty()) MathNode.TextRun("[ ]") else MathNode.Matrix(rows)
-            }
-            "" -> {
-                val sym = input[pos].toString()
-                pos++
-                MathNode.TextRun(sym)
-            }
-            else -> {
-                val mapped = LatexSymbolMap[cmd]
-                if (mapped != null) MathNode.TextRun(mapped)
-                else MathNode.TextRun(cmd)
-            }
-        }
-    }
-
-    private fun parseBigOpWithLimits(symbol: String, isIntegral: Boolean): MathNode {
-        var lower: MathNode? = null
-        var upper: MathNode? = null
-        skipSpaces()
-        while (pos < input.length && (input[pos] == '_' || input[pos] == '^')) {
-            val isSup = input[pos] == '^'
-            pos++
-            val arg = parseScriptArg()
-            if (isSup) upper = arg else lower = arg
-            skipSpaces()
-        }
-        return MathNode.BigOp(symbol, lower, upper, isIntegral)
-    }
-
-    private fun parseBracedOrAtom(): MathNode {
-        skipSpaces()
-        return if (pos < input.length && input[pos] == '{') parseBracedGroup() else parseScriptArg()
-    }
-
-    private fun parseBracedGroup(): MathNode {
-        skipSpaces()
-        if (pos < input.length && input[pos] == '{') {
-            pos++
-            return parseRow(stopAtCloseBrace = true)
-        }
-        return MathNode.TextRun("")
-    }
-
-    private fun parseParenGroup(): MathNode {
-        pos++ // '('
-        val start = pos
-        var depth = 1
-        while (pos < input.length && depth > 0) {
-            if (input[pos] == '(') depth++
-            else if (input[pos] == ')') depth--
-            if (depth > 0) pos++
-        }
-        val inner = input.substring(start, pos)
-        if (pos < input.length && input[pos] == ')') pos++
-        return MathParser(inner).parse()
-    }
-
-    private fun readRawBraced(): String {
-        skipSpaces()
-        if (pos >= input.length || input[pos] != '{') return ""
-        pos++
-        val start = pos
-        var depth = 1
-        while (pos < input.length && depth > 0) {
-            if (input[pos] == '{') depth++
-            else if (input[pos] == '}') depth--
-            if (depth > 0) pos++
-        }
-        val inner = input.substring(start, pos)
-        if (pos < input.length && input[pos] == '}') pos++
-        return inner
-    }
-
-    private fun parseScriptArg(): MathNode {
-        skipSpaces()
-        if (pos >= input.length) return MathNode.TextRun("")
-        return when (input[pos]) {
-            '{' -> parseBracedGroup()
-            '\\' -> parseCommand()
-            else -> parseSingleCharOrNumber()
-        }
-    }
-
-    private fun parseSingleCharOrNumber(): MathNode {
-        val ch = input[pos]
-        if (ch.isDigit()) {
-            val s = pos
-            while (pos < input.length && (input[pos].isDigit() || input[pos] == '.')) pos++
-            return MathNode.TextRun(input.substring(s, pos))
-        }
-        pos++
-        return MathNode.TextRun(ch.toString())
-    }
-
-    private fun skipSpaces() {
-        while (pos < input.length && input[pos] == ' ') pos++
-    }
-}
+import kotlin.math.min
+import kotlin.math.sin
 
 private data class MeasuredMathBox(
     val width: Float,
     val ascent: Float, // distance above baseline (>0)
     val descent: Float, // distance below baseline (>0)
+    val isWrapCandidate: Boolean = false,
     val draw: (Canvas, Float, Float) -> Unit, // (canvas, leftX, baselineY)
 ) {
     val height: Float get() = ascent + descent
 }
 
+private data class WrappedMathLine(
+    val boxes: List<MeasuredMathBox>,
+    val width: Float,
+    val ascent: Float,
+    val descent: Float,
+    val indentPx: Float,
+    val scale: Float,
+) {
+    val totalWidth: Float get() = indentPx + width * scale
+    val scaledHeight: Float get() = (ascent + descent) * scale
+}
+
 private class MathCanvasLayout(
     context: Context,
-    private val inkColor: Int,
+    private val defaultInk: Int,
 ) {
-    private val mathTypeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-    private val bnTypeface = resolveBengaliTypeface(context, "Noto Serif Bengali", bold = false, italic = false)
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = inkColor
+    private val serifNormal = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    private val serifItalic = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    private val serifBold = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    private val bnNormal = resolveBengaliTypeface(context, "Noto Serif Bengali", bold = false, italic = false)
+    private val bnBold = resolveBengaliTypeface(context, "Noto Serif Bengali", bold = true, italic = false)
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    private fun makeTextPaint(sizePx: Float, isBengali: Boolean): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = inkColor
-        textSize = sizePx
-        typeface = if (isBengali) bnTypeface else mathTypeface
+    private fun typefaceFor(style: MathFontStyle, isBengali: Boolean, isSingleLatinLetter: Boolean): Typeface {
+        if (isBengali) return if (style == MathFontStyle.BOLD) bnBold else bnNormal
+        return when (style) {
+            MathFontStyle.BOLD -> serifBold
+            MathFontStyle.UPRIGHT, MathFontStyle.BLACKBOARD -> serifNormal
+            MathFontStyle.ITALIC, MathFontStyle.SCRIPT -> serifItalic
+            MathFontStyle.MATH_DEFAULT -> if (isSingleLatinLetter) serifItalic else serifNormal
+        }
     }
 
-    private fun measureTextRun(text: String, sizePx: Float): MeasuredMathBox {
-        if (text.isEmpty()) return MeasuredMathBox(0f, sizePx * 0.7f, sizePx * 0.2f) { _, _, _ -> }
-        // Split mixed Bengali/Latin segments so conjuncts never break
-        val segs = mutableListOf<Pair<String, Boolean>>()
+    private fun makeTextPaint(sizePx: Float, tf: Typeface, color: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        textSize = sizePx
+        typeface = tf
+    }
+
+    private fun isSingleAsciiLetter(s: String): Boolean {
+        return s.length == 1 && s[0] in 'a'..'z' || s.length == 1 && s[0] in 'A'..'Z'
+    }
+
+    private fun splitMathTextSegments(text: String): List<Triple<String, Boolean, Boolean>> {
+        // Returns (segment, isBengali, isSingleLatinLetter)
+        val out = mutableListOf<Triple<String, Boolean, Boolean>>()
         var i = 0
         while (i < text.length) {
-            val isBn = isBengaliChar(text[i])
-            val start = i
-            while (i < text.length && (isBengaliChar(text[i]) == isBn || (isBn && (text[i] == '\u200C' || text[i] == '\u200D')))) i++
-            segs.add(text.substring(start, i) to isBn)
+            val c = text[i]
+            when {
+                isBengaliChar(c) -> {
+                    val start = i
+                    while (i < text.length && (isBengaliChar(text[i]) || text[i] == '\u200C' || text[i] == '\u200D')) i++
+                    out.add(Triple(text.substring(start, i), true, false))
+                }
+                c in 'a'..'z' || c in 'A'..'Z' -> {
+                    out.add(Triple(c.toString(), false, true))
+                    i++
+                }
+                else -> {
+                    val start = i
+                    while (i < text.length && !isBengaliChar(text[i]) && text[i] !in 'a'..'z' && text[i] !in 'A'..'Z') i++
+                    out.add(Triple(text.substring(start, i), false, false))
+                }
+            }
         }
-        var totalW = 0f
+        return out
+    }
+
+    private fun measureTextRun(
+        rawText: String,
+        sizePx: Float,
+        fontStyle: MathFontStyle,
+        ink: Int,
+        isOperator: Boolean,
+        isWrapCandidate: Boolean,
+    ): MeasuredMathBox {
+        val text = if (fontStyle == MathFontStyle.BLACKBOARD) mapBlackboardText(rawText) else rawText
+        if (text.isEmpty()) return MeasuredMathBox(0f, sizePx * 0.72f, sizePx * 0.2f) { _, _, _ -> }
+
+        val segments = if (fontStyle == MathFontStyle.UPRIGHT || isOperator) {
+            // Keep operator names & upright words grouped cleanly while separating Bengali
+            val grouped = mutableListOf<Triple<String, Boolean, Boolean>>()
+            var i = 0
+            while (i < text.length) {
+                val bn = isBengaliChar(text[i])
+                val s = i
+                while (i < text.length && (isBengaliChar(text[i]) == bn || (bn && (text[i] == '\u200C' || text[i] == '\u200D')))) i++
+                grouped.add(Triple(text.substring(s, i), bn, false))
+            }
+            grouped
+        } else {
+            splitMathTextSegments(text)
+        }
+
+        // Extra light breathing room around binary operators like =, +, −
+        val extraOpPad = if (isOperator && text.length == 1 && text[0] in setOf('=', '+', '−', '±', '∓', '×', '÷', '·', '≈', '≠', '≤', '≥', '≡', '∝', '⇒', '⇔', '→', '←', '∈', '∉', '⊂', '∪', '∩')) {
+            if (text[0] == '·') sizePx * 0.14f else sizePx * 0.22f
+        } else 0f
+
+        var totalW = extraOpPad
         var maxAsc = sizePx * 0.72f
         var maxDesc = sizePx * 0.22f
-        val paints = segs.map { (str, isBn) ->
-            val p = makeTextPaint(if (isBn) sizePx * 0.94f else sizePx, isBn)
+        val drawList = segments.map { (str, isBn, isLat) ->
+            val tf = typefaceFor(fontStyle, isBn, isLat && !isOperator)
+            val p = makeTextPaint(if (isBn) sizePx * 0.94f else sizePx, tf, ink)
             val fm = p.fontMetrics
             maxAsc = max(maxAsc, -fm.ascent)
             maxDesc = max(maxDesc, fm.descent)
             val w = p.measureText(str)
-            Triple(str, p, w).also { totalW += w }
+            val italicPad = if (tf == serifItalic && isLat && str.isNotEmpty() && str[0] in setOf('f', 'd', 'y', 'j', 'g', 'p', 'q')) sizePx * 0.04f else 0f
+            Triple(str, p, w + italicPad).also { totalW += w + italicPad }
         }
-        return MeasuredMathBox(totalW, maxAsc, maxDesc) { canvas, x, baseY ->
-            var cx = x
-            for ((str, p, w) in paints) {
+        totalW += extraOpPad
+        return MeasuredMathBox(totalW, maxAsc, maxDesc, isWrapCandidate = isWrapCandidate) { canvas, x, baseY ->
+            var cx = x + extraOpPad
+            for ((str, p, w) in drawList) {
                 canvas.drawText(str, cx, baseY, p)
                 cx += w
             }
         }
     }
 
-    fun measure(node: MathNode, sizePx: Float): MeasuredMathBox = when (node) {
-        is MathNode.TextRun -> measureTextRun(node.text, sizePx)
+    fun measure(
+        node: MathNode,
+        sizePx: Float,
+        fontStyle: MathFontStyle = MathFontStyle.MATH_DEFAULT,
+        ink: Int = defaultInk,
+    ): MeasuredMathBox = when (node) {
+        is MathNode.TextRun -> measureTextRun(node.text, sizePx, fontStyle, ink, node.isOperator, node.isWrapCandidate)
+
+        is MathNode.Space -> {
+            val w = sizePx * node.emFactor
+            MeasuredMathBox(w, sizePx * 0.1f, sizePx * 0.05f) { _, _, _ -> }
+        }
+
+        is MathNode.Styled -> {
+            val nextStyle = if (node.fontStyle == MathFontStyle.MATH_DEFAULT) fontStyle else node.fontStyle
+            val nextInk = node.colorArgb ?: ink
+            measure(node.inner, sizePx, nextStyle, nextInk)
+        }
 
         is MathNode.Row -> {
-            val boxes = node.items.map { measure(it, sizePx) }
-            val totalW = boxes.sumOf { it.width.toDouble() }.toFloat()
-            val maxAsc = boxes.maxOfOrNull { it.ascent } ?: (sizePx * 0.7f)
-            val maxDesc = boxes.maxOfOrNull { it.descent } ?: (sizePx * 0.2f)
-            MeasuredMathBox(totalW, maxAsc, maxDesc) { canvas, x, baseY ->
-                var cx = x
-                for (b in boxes) {
-                    b.draw(canvas, cx, baseY)
-                    cx += b.width
-                }
-            }
+            val boxes = node.items.map { measure(it, sizePx, fontStyle, ink) }
+            packHorizontalRow(boxes, sizePx)
         }
 
         is MathNode.Fraction -> {
-            val childSize = (sizePx * 0.84f).coerceAtLeast(8f)
-            val numB = measure(node.num, childSize)
-            val denB = measure(node.den, childSize)
-            val padX = sizePx * 0.22f
-            val barGap = sizePx * 0.18f
-            val barThick = (sizePx * 0.068f).coerceAtLeast(1.2f)
-            val axisOffset = sizePx * 0.26f // fraction bar sits at baseline - axisOffset
+            val childSize = (sizePx * node.scaleFactor).coerceAtLeast(7.5f)
+            val numB = measure(node.num, childSize, fontStyle, ink)
+            val denB = measure(node.den, childSize, fontStyle, ink)
+            val padX = sizePx * 0.2f
+            val barGap = sizePx * 0.16f
+            val barThick = (sizePx * 0.062f).coerceAtLeast(1.1f)
+            val axisOffset = sizePx * 0.26f
             val width = max(numB.width, denB.width) + padX * 2f
-            val asc = axisOffset + barThick / 2f + barGap + numB.height
-            val desc = max(0f, barThick / 2f + barGap + denB.height - axisOffset)
+            val asc = axisOffset + (if (node.showRule) barThick / 2f else 0f) + barGap + numB.height
+            val desc = max(sizePx * 0.2f, (if (node.showRule) barThick / 2f else 0f) + barGap + denB.height - axisOffset)
             MeasuredMathBox(width, asc, desc) { canvas, x, baseY ->
                 val barY = baseY - axisOffset
-                linePaint.strokeWidth = barThick
-                canvas.drawLine(x + padX * 0.4f, barY, x + width - padX * 0.4f, barY, linePaint)
-                val numX = x + (width - numB.width) / 2f
-                val numBaseY = barY - barGap - numB.descent
-                numB.draw(canvas, numX, numBaseY)
-                val denX = x + (width - denB.width) / 2f
-                val denBaseY = barY + barGap + denB.ascent
-                denB.draw(canvas, denX, denBaseY)
+                if (node.showRule) {
+                    strokePaint.color = ink
+                    strokePaint.strokeWidth = barThick
+                    canvas.drawLine(x + padX * 0.35f, barY, x + width - padX * 0.35f, barY, strokePaint)
+                }
+                numB.draw(canvas, x + (width - numB.width) / 2f, barY - barGap - numB.descent)
+                denB.draw(canvas, x + (width - denB.width) / 2f, barY + barGap + denB.ascent)
             }
         }
 
         is MathNode.Script -> {
-            val baseB = measure(node.base, sizePx)
-            val scriptSize = (sizePx * 0.66f).coerceAtLeast(7f)
-            val subB = node.sub?.let { measure(it, scriptSize) }
-            val supB = node.sup?.let { measure(it, scriptSize) }
+            val baseB = measure(node.base, sizePx, fontStyle, ink)
+            val scriptSize = (sizePx * 0.66f).coerceAtLeast(6.8f)
+            val subB = node.sub?.let { measure(it, scriptSize, fontStyle, ink) }
+            val supB = node.sup?.let { measure(it, scriptSize, fontStyle, ink) }
             val scriptW = max(subB?.width ?: 0f, supB?.width ?: 0f)
-            val gap = sizePx * 0.06f
-            val supShift = baseB.ascent * 0.56f
-            val subShift = sizePx * 0.26f
+            val gap = sizePx * 0.05f
+            val supShift = max(sizePx * 0.42f, baseB.ascent * 0.60f)
+            val subShift = max(sizePx * 0.22f, baseB.descent * 0.55f + sizePx * 0.14f)
             val asc = max(baseB.ascent, if (supB != null) supShift + supB.ascent else 0f)
             val desc = max(baseB.descent, if (subB != null) subShift + subB.descent else 0f)
             val width = baseB.width + if (scriptW > 0f) gap + scriptW else 0f
@@ -392,29 +239,29 @@ private class MathCanvasLayout(
         }
 
         is MathNode.BigOp -> {
-            val opSize = sizePx * if (node.isIntegral) 1.75f else 1.5f
-            val opB = measureTextRun(node.symbol, opSize)
-            val limSize = (sizePx * 0.62f).coerceAtLeast(7f)
-            val loB = node.lower?.let { measure(it, limSize) }
-            val upB = node.upper?.let { measure(it, limSize) }
+            val opSize = sizePx * if (node.isIntegral) 1.72f else 1.48f
+            val opB = measureTextRun(node.symbol, opSize, MathFontStyle.UPRIGHT, ink, isOperator = true, isWrapCandidate = false)
+            val limSize = (sizePx * 0.60f).coerceAtLeast(6.8f)
+            val loB = node.lower?.let { measure(it, limSize, fontStyle, ink) }
+            val upB = node.upper?.let { measure(it, limSize, fontStyle, ink) }
             val opShift = sizePx * 0.14f
             val opAsc = opB.ascent * 0.78f + opShift
-            val opDesc = max(sizePx * 0.35f, opB.height - opAsc)
-            val pad = sizePx * 0.14f
-            if (node.isIntegral) {
+            val opDesc = max(sizePx * 0.34f, opB.height - opAsc)
+            val pad = sizePx * 0.12f
+            if (!node.stackLimits) {
                 val limW = max(loB?.width ?: 0f, upB?.width ?: 0f)
                 val width = opB.width + limW + pad
-                val asc = max(opAsc, if (upB != null) opAsc * 0.78f + upB.ascent * 0.7f else 0f)
-                val desc = max(opDesc, if (loB != null) opDesc * 0.62f + loB.descent + loB.ascent * 0.3f else 0f)
+                val asc = max(opAsc, if (upB != null) opAsc * 0.78f + upB.ascent * 0.72f else 0f)
+                val desc = max(opDesc, if (loB != null) opDesc * 0.64f + loB.descent + loB.ascent * 0.28f else 0f)
                 MeasuredMathBox(width, asc, desc) { canvas, x, baseY ->
                     opB.draw(canvas, x, baseY + opShift)
-                    val lx = x + opB.width + sizePx * 0.04f
+                    val lx = x + opB.width + sizePx * 0.03f
                     upB?.draw(canvas, lx, baseY - opAsc * 0.68f)
-                    loB?.draw(canvas, lx, baseY + opDesc * 0.78f)
+                    loB?.draw(canvas, lx - sizePx * 0.06f, baseY + opDesc * 0.78f)
                 }
             } else {
                 val width = maxOf(opB.width, loB?.width ?: 0f, upB?.width ?: 0f) + pad * 2f
-                val vGap = sizePx * 0.1f
+                val vGap = sizePx * 0.09f
                 val asc = opAsc + if (upB != null) vGap + upB.height else 0f
                 val desc = opDesc + if (loB != null) vGap + loB.height else 0f
                 MeasuredMathBox(width, asc, desc) { canvas, x, baseY ->
@@ -425,13 +272,13 @@ private class MathCanvasLayout(
             }
         }
 
-        is MathNode.Limit -> {
-            val limB = measureTextRun("lim", sizePx)
-            val condSize = (sizePx * 0.64f).coerceAtLeast(7f)
-            val condB = node.condition?.let { measure(it, condSize) }
+        is MathNode.LimitOp -> {
+            val limB = measureTextRun(node.text, sizePx, MathFontStyle.UPRIGHT, ink, isOperator = true, isWrapCandidate = false)
+            val condSize = (sizePx * 0.62f).coerceAtLeast(6.8f)
+            val condB = node.condition?.let { measure(it, condSize, fontStyle, ink) }
             val pad = sizePx * 0.1f
             val width = max(limB.width, condB?.width ?: 0f) + pad * 2f
-            val vGap = sizePx * 0.08f
+            val vGap = sizePx * 0.07f
             val desc = limB.descent + if (condB != null) vGap + condB.height else 0f
             MeasuredMathBox(width, limB.ascent, desc) { canvas, x, baseY ->
                 limB.draw(canvas, x + (width - limB.width) / 2f, baseY)
@@ -440,14 +287,14 @@ private class MathCanvasLayout(
         }
 
         is MathNode.Root -> {
-            val radB = measure(node.radicand, sizePx)
-            val idxSize = (sizePx * 0.56f).coerceAtLeast(6.5f)
-            val idxB = node.index?.let { measure(it, idxSize) }
-            val hookW = sizePx * 0.56f
+            val radB = measure(node.radicand, sizePx, fontStyle, ink)
+            val idxSize = (sizePx * 0.54f).coerceAtLeast(6.4f)
+            val idxB = node.index?.let { measure(it, idxSize, fontStyle, ink) }
+            val hookW = sizePx * 0.54f
             val topGap = sizePx * 0.16f
-            val overStroke = (sizePx * 0.065f).coerceAtLeast(1.2f)
-            val idxPad = if (idxB != null) max(0f, idxB.width - hookW * 0.45f) else 0f
-            val width = idxPad + hookW + radB.width + sizePx * 0.18f
+            val overStroke = (sizePx * 0.062f).coerceAtLeast(1.1f)
+            val idxPad = if (idxB != null) max(0f, idxB.width - hookW * 0.42f) else 0f
+            val width = idxPad + hookW + radB.width + sizePx * 0.16f
             val asc = radB.ascent + topGap + overStroke
             val desc = radB.descent + sizePx * 0.08f
             MeasuredMathBox(width, asc, desc) { canvas, x, baseY ->
@@ -456,66 +303,248 @@ private class MathCanvasLayout(
                 val botY = baseY + radB.descent * 0.72f
                 val midY = baseY - radB.ascent * 0.12f
                 val path = Path().apply {
-                    moveTo(rx + hookW * 0.05f, midY)
-                    lineTo(rx + hookW * 0.28f, midY)
-                    lineTo(rx + hookW * 0.55f, botY)
+                    moveTo(rx + hookW * 0.04f, midY)
+                    lineTo(rx + hookW * 0.26f, midY)
+                    lineTo(rx + hookW * 0.54f, botY)
                     lineTo(rx + hookW * 0.92f, topY)
-                    lineTo(x + width - sizePx * 0.06f, topY)
+                    lineTo(x + width - sizePx * 0.05f, topY)
                 }
-                linePaint.strokeWidth = overStroke
-                canvas.drawPath(path, linePaint)
-                idxB?.draw(canvas, x, midY - idxB.descent - sizePx * 0.08f)
+                strokePaint.color = ink
+                strokePaint.strokeWidth = overStroke
+                canvas.drawPath(path, strokePaint)
+                idxB?.draw(canvas, x, midY - idxB.descent - sizePx * 0.07f)
                 radB.draw(canvas, rx + hookW, baseY)
+            }
+        }
+
+        is MathNode.Delimited -> {
+            val innerB = measure(node.inner, sizePx, fontStyle, ink)
+            val padY = sizePx * 0.1f
+            val topRel = -innerB.ascent - padY
+            val botRel = innerB.descent + padY
+            val totalH = botRel - topRel
+            val lw = if (node.leftDelim.isEmpty()) 0f else delimiterWidth(node.leftDelim, totalH, sizePx)
+            val rw = if (node.rightDelim.isEmpty()) 0f else delimiterWidth(node.rightDelim, totalH, sizePx)
+            val gap = sizePx * 0.05f
+            val width = lw + (if (lw > 0f) gap else 0f) + innerB.width + (if (rw > 0f) gap else 0f) + rw
+            MeasuredMathBox(width, innerB.ascent + padY, innerB.descent + padY) { canvas, x, baseY ->
+                val topY = baseY + topRel
+                val botY = baseY + botRel
+                if (lw > 0f) drawStretchyDelimiter(canvas, node.leftDelim, x, lw, topY, botY, sizePx, ink, isLeft = true)
+                val ix = x + lw + if (lw > 0f) gap else 0f
+                innerB.draw(canvas, ix, baseY)
+                if (rw > 0f) drawStretchyDelimiter(canvas, node.rightDelim, ix + innerB.width + gap, rw, topY, botY, sizePx, ink, isLeft = false)
+            }
+        }
+
+        is MathNode.Accent -> {
+            val innerB = measure(node.inner, sizePx, fontStyle, ink)
+            val strokeW = (sizePx * 0.06f).coerceAtLeast(1.1f)
+            return when (node.kind) {
+                MathAccentKind.BOXED -> {
+                    val padX = sizePx * 0.28f
+                    val padY = sizePx * 0.2f
+                    MeasuredMathBox(innerB.width + padX * 2f, innerB.ascent + padY, innerB.descent + padY) { canvas, x, baseY ->
+                        strokePaint.color = ink
+                        strokePaint.strokeWidth = strokeW
+                        canvas.drawRect(x + strokeW / 2f, baseY - innerB.ascent - padY + strokeW / 2f, x + innerB.width + padX * 2f - strokeW / 2f, baseY + innerB.descent + padY - strokeW / 2f, strokePaint)
+                        innerB.draw(canvas, x + padX, baseY)
+                    }
+                }
+                MathAccentKind.CANCEL -> {
+                    MeasuredMathBox(innerB.width, innerB.ascent + sizePx * 0.06f, innerB.descent + sizePx * 0.06f) { canvas, x, baseY ->
+                        innerB.draw(canvas, x, baseY)
+                        strokePaint.color = ink
+                        strokePaint.strokeWidth = strokeW
+                        canvas.drawLine(x, baseY + innerB.descent, x + innerB.width, baseY - innerB.ascent, strokePaint)
+                    }
+                }
+                MathAccentKind.UNDERLINE -> {
+                    val gap = sizePx * 0.14f
+                    MeasuredMathBox(innerB.width, innerB.ascent, innerB.descent + gap + strokeW) { canvas, x, baseY ->
+                        innerB.draw(canvas, x, baseY)
+                        strokePaint.color = ink
+                        strokePaint.strokeWidth = strokeW
+                        val uy = baseY + innerB.descent + gap * 0.6f
+                        canvas.drawLine(x, uy, x + innerB.width, uy, strokePaint)
+                    }
+                }
+                else -> {
+                    val extraH = sizePx * when (node.kind) {
+                        MathAccentKind.DOT, MathAccentKind.DDOT, MathAccentKind.DDDOT -> 0.28f
+                        MathAccentKind.VEC -> 0.34f
+                        else -> 0.30f
+                    }
+                    MeasuredMathBox(innerB.width, innerB.ascent + extraH, innerB.descent) { canvas, x, baseY ->
+                        innerB.draw(canvas, x, baseY)
+                        val ay = baseY - innerB.ascent - sizePx * 0.12f
+                        val ax1 = x + sizePx * 0.04f
+                        val ax2 = x + innerB.width - sizePx * 0.04f
+                        val mid = x + innerB.width / 2f
+                        strokePaint.color = ink
+                        strokePaint.strokeWidth = strokeW
+                        when (node.kind) {
+                            MathAccentKind.VEC -> {
+                                val vy = ay - sizePx * 0.06f
+                                canvas.drawLine(ax1, vy, ax2, vy, strokePaint)
+                                val head = min(sizePx * 0.16f, (ax2 - ax1) * 0.4f).coerceAtLeast(2.5f)
+                                canvas.drawLine(ax2 - head, vy - head * 0.6f, ax2, vy, strokePaint)
+                                canvas.drawLine(ax2 - head, vy + head * 0.6f, ax2, vy, strokePaint)
+                            }
+                            MathAccentKind.HAT -> {
+                                val p = Path().apply {
+                                    moveTo(ax1, ay + sizePx * 0.04f)
+                                    lineTo(mid, ay - sizePx * 0.16f)
+                                    lineTo(ax2, ay + sizePx * 0.04f)
+                                }
+                                canvas.drawPath(p, strokePaint)
+                            }
+                            MathAccentKind.CHECK -> {
+                                val p = Path().apply {
+                                    moveTo(ax1, ay - sizePx * 0.14f)
+                                    lineTo(mid, ay + sizePx * 0.04f)
+                                    lineTo(ax2, ay - sizePx * 0.14f)
+                                }
+                                canvas.drawPath(p, strokePaint)
+                            }
+                            MathAccentKind.BREVE -> {
+                                val rect = RectF(ax1, ay - sizePx * 0.2f, ax2, ay + sizePx * 0.06f)
+                                canvas.drawArc(rect, 0f, 180f, false, strokePaint)
+                            }
+                            MathAccentKind.BAR, MathAccentKind.OVERLINE -> {
+                                canvas.drawLine(ax1, ay - sizePx * 0.03f, ax2, ay - sizePx * 0.03f, strokePaint)
+                            }
+                            MathAccentKind.TILDE -> {
+                                val p = Path()
+                                val w = (ax2 - ax1).coerceAtLeast(4f)
+                                val amp = sizePx * 0.08f
+                                for (k in 0..12) {
+                                    val t = k / 12f
+                                    val px = ax1 + w * t
+                                    val py = ay - sizePx * 0.04f - sin(t * 2.0 * Math.PI).toFloat() * amp
+                                    if (k == 0) p.moveTo(px, py) else p.lineTo(px, py)
+                                }
+                                canvas.drawPath(p, strokePaint)
+                            }
+                            MathAccentKind.DOT, MathAccentKind.DDOT, MathAccentKind.DDDOT -> {
+                                val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; style = Paint.Style.FILL }
+                                val r = (sizePx * 0.055f).coerceAtLeast(1.1f)
+                                val nDots = when (node.kind) {
+                                    MathAccentKind.DOT -> 1
+                                    MathAccentKind.DDOT -> 2
+                                    else -> 3
+                                }
+                                val sp = r * 3.2f
+                                val startX = mid - sp * (nDots - 1) / 2f
+                                for (k in 0 until nDots) {
+                                    canvas.drawCircle(startX + k * sp, ay - sizePx * 0.04f, r, fillP)
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+        }
+
+        is MathNode.XArrow -> {
+            val subSize = (sizePx * 0.65f).coerceAtLeast(7f)
+            val overB = node.over?.let { measure(it, subSize, fontStyle, ink) }
+            val underB = node.under?.let { measure(it, subSize, fontStyle, ink) }
+            val w = maxOf(sizePx * 1.6f, overB?.width ?: 0f, underB?.width ?: 0f) + sizePx * 0.5f
+            val axisOffset = sizePx * 0.25f
+            val asc = axisOffset + sizePx * 0.22f + (overB?.height ?: 0f)
+            val desc = max(sizePx * 0.22f, (underB?.height ?: 0f) + sizePx * 0.16f)
+            MeasuredMathBox(w, asc, desc) { canvas, x, baseY ->
+                val ay = baseY - axisOffset
+                strokePaint.color = ink
+                strokePaint.strokeWidth = (sizePx * 0.06f).coerceAtLeast(1.1f)
+                canvas.drawLine(x + sizePx * 0.1f, ay, x + w - sizePx * 0.1f, ay, strokePaint)
+                val head = sizePx * 0.22f
+                if (node.isRight) {
+                    val rx = x + w - sizePx * 0.1f
+                    canvas.drawLine(rx - head, ay - head * 0.55f, rx, ay, strokePaint)
+                    canvas.drawLine(rx - head, ay + head * 0.55f, rx, ay, strokePaint)
+                } else {
+                    val lx = x + sizePx * 0.1f
+                    canvas.drawLine(lx + head, ay - head * 0.55f, lx, ay, strokePaint)
+                    canvas.drawLine(lx + head, ay + head * 0.55f, lx, ay, strokePaint)
+                }
+                overB?.draw(canvas, x + (w - overB.width) / 2f, ay - sizePx * 0.12f - overB.descent)
+                underB?.draw(canvas, x + (w - underB.width) / 2f, ay + sizePx * 0.12f + underB.ascent)
             }
         }
 
         is MathNode.Matrix -> {
             val cols = node.rows.maxOfOrNull { it.size } ?: 1
-            val cellSize = (sizePx * 0.86f).coerceAtLeast(8f)
-            val cellBoxes = node.rows.map { r -> r.map { measure(it, cellSize) } }
+            val cellSize = (sizePx * if (node.isCompact) 0.72f else 0.90f).coerceAtLeast(7.5f)
+            val cellBoxes = node.rows.map { r -> r.map { measure(it, cellSize, fontStyle, ink) } }
             val colWidths = FloatArray(cols) { c ->
                 cellBoxes.maxOfOrNull { it.getOrNull(c)?.width ?: 0f } ?: 0f
             }
             val rowHeights = cellBoxes.map { row ->
-                val a = row.maxOfOrNull { it.ascent } ?: (cellSize * 0.7f)
-                val d = row.maxOfOrNull { it.descent } ?: (cellSize * 0.2f)
+                val a = row.maxOfOrNull { it.ascent } ?: (cellSize * 0.72f)
+                val d = row.maxOfOrNull { it.descent } ?: (cellSize * 0.22f)
                 a to d
             }
-            val hGap = sizePx * 0.55f
-            val vGap = sizePx * 0.3f
-            val brW = sizePx * 0.32f
-            val brThick = (sizePx * 0.07f).coerceAtLeast(1.3f)
+            val hGap = sizePx * when {
+                node.isAligned -> 0.18f
+                node.isCases -> 0.65f
+                node.isCompact -> 0.35f
+                else -> 0.58f
+            }
+            val vGap = sizePx * if (node.isCompact) 0.18f else 0.34f
             val contentW = colWidths.sum() + hGap * (cols - 1).coerceAtLeast(0)
             val contentH = rowHeights.sumOf { (a, d) -> (a + d).toDouble() }.toFloat() + vGap * (cellBoxes.size - 1).coerceAtLeast(0)
-            val width = contentW + brW * 2f + sizePx * 0.2f
+
+            val lDelim = when {
+                node.isCases -> "{"
+                node.bracket == MatrixBracket.PAREN -> "("
+                node.bracket == MatrixBracket.BRACKET -> "["
+                node.bracket == MatrixBracket.BRACE -> "{"
+                node.bracket == MatrixBracket.VBAR -> "|"
+                node.bracket == MatrixBracket.DOUBLE_VBAR -> "‖"
+                else -> ""
+            }
+            val rDelim = when {
+                node.isCases -> ""
+                node.bracket == MatrixBracket.PAREN -> ")"
+                node.bracket == MatrixBracket.BRACKET -> "]"
+                node.bracket == MatrixBracket.BRACE -> "}"
+                node.bracket == MatrixBracket.VBAR -> "|"
+                node.bracket == MatrixBracket.DOUBLE_VBAR -> "‖"
+                else -> ""
+            }
+            val lw = if (lDelim.isEmpty()) 0f else delimiterWidth(lDelim, contentH + sizePx * 0.24f, sizePx)
+            val rw = if (rDelim.isEmpty()) 0f else delimiterWidth(rDelim, contentH + sizePx * 0.24f, sizePx)
+            val sideGap = if (lDelim.isEmpty() && rDelim.isEmpty()) 0f else sizePx * 0.12f
+            val width = lw + sideGap + contentW + sideGap + rw
             val halfH = contentH / 2f
             val axisOffset = sizePx * 0.24f
             val asc = halfH + axisOffset + sizePx * 0.14f
-            val desc = max(sizePx * 0.2f, halfH - axisOffset + sizePx * 0.14f)
+            val desc = max(sizePx * 0.22f, halfH - axisOffset + sizePx * 0.14f)
+
             MeasuredMathBox(width, asc, desc) { canvas, x, baseY ->
-                val topY = baseY - axisOffset - halfH - sizePx * 0.06f
-                val botY = baseY - axisOffset + halfH + sizePx * 0.06f
-                linePaint.strokeWidth = brThick
-                // Left bracket '['
-                val lPath = Path().apply {
-                    moveTo(x + brW, topY); lineTo(x + brW * 0.3f, topY); lineTo(x + brW * 0.3f, botY); lineTo(x + brW, botY)
-                }
-                // Right bracket ']'
-                val rx = x + width
-                val rPath = Path().apply {
-                    moveTo(rx - brW, topY); lineTo(rx - brW * 0.3f, topY); lineTo(rx - brW * 0.3f, botY); lineTo(rx - brW, botY)
-                }
-                canvas.drawPath(lPath, linePaint)
-                canvas.drawPath(rPath, linePaint)
+                val topY = baseY - axisOffset - halfH - sizePx * 0.08f
+                val botY = baseY - axisOffset + halfH + sizePx * 0.08f
+                if (lw > 0f) drawStretchyDelimiter(canvas, lDelim, x, lw, topY, botY, sizePx, ink, isLeft = true)
+                if (rw > 0f) drawStretchyDelimiter(canvas, rDelim, x + width - rw, rw, topY, botY, sizePx, ink, isLeft = false)
 
                 var curTop = baseY - axisOffset - halfH
                 cellBoxes.forEachIndexed { rIdx, row ->
                     val (rAsc, rDesc) = rowHeights[rIdx]
                     val rBaseY = curTop + rAsc
-                    var curX = x + brW + sizePx * 0.1f
+                    var curX = x + lw + sideGap
                     for (c in 0 until cols) {
                         val cb = row.getOrNull(c)
-                        if (cb != null) cb.draw(canvas, curX + (colWidths[c] - cb.width) / 2f, rBaseY)
+                        if (cb != null) {
+                            val drawX = when {
+                                node.isCases -> curX
+                                node.isAligned -> if (c % 2 == 0) curX + (colWidths[c] - cb.width) else curX
+                                else -> curX + (colWidths[c] - cb.width) / 2f
+                            }
+                            cb.draw(canvas, drawX, rBaseY)
+                        }
                         curX += colWidths[c] + hGap
                     }
                     curTop += rAsc + rDesc + vGap
@@ -523,6 +552,287 @@ private class MathCanvasLayout(
             }
         }
     }
+
+    private fun packHorizontalRow(boxes: List<MeasuredMathBox>, sizePx: Float): MeasuredMathBox {
+        val totalW = boxes.sumOf { it.width.toDouble() }.toFloat()
+        val maxAsc = boxes.maxOfOrNull { it.ascent } ?: (sizePx * 0.72f)
+        val maxDesc = boxes.maxOfOrNull { it.descent } ?: (sizePx * 0.22f)
+        return MeasuredMathBox(totalW, maxAsc, maxDesc) { canvas, x, baseY ->
+            var cx = x
+            for (b in boxes) {
+                b.draw(canvas, cx, baseY)
+                cx += b.width
+            }
+        }
+    }
+
+    /**
+     * Measures a top-level line and wraps cleanly at top-level binary operators (=, +, −, ⇒, etc.)
+     * if it exceeds [maxWidthPx]. Never clips off the right edge!
+     */
+    fun measureWrappedLines(
+        lineText: String,
+        sizePx: Float,
+        maxWidthPx: Float,
+        autoWrap: Boolean,
+    ): List<WrappedMathLine> {
+        val ast = MathParser(stripMathDelimiters(lineText)).parse()
+        val rawItems: List<MathNode> = if (ast is MathNode.Row) ast.items else listOf(ast)
+
+        // Split on explicit inline newline tokens (e.g. from \\)
+        val explicitGroups = mutableListOf<MutableList<MathNode>>()
+        explicitGroups.add(mutableListOf())
+        for (item in rawItems) {
+            if (item is MathNode.TextRun && item.text == "\n") {
+                explicitGroups.add(mutableListOf())
+            } else {
+                explicitGroups.last().add(item)
+            }
+        }
+
+        val allWrapped = mutableListOf<WrappedMathLine>()
+        val contIndent = sizePx * 1.15f
+        val safeMaxW = maxWidthPx.coerceAtLeast(48f)
+
+        for (group in explicitGroups) {
+            val boxes = group.map { measure(it, sizePx) }
+            val fullW = boxes.sumOf { it.width.toDouble() }.toFloat()
+            if (!autoWrap || fullW <= safeMaxW || boxes.size < 3) {
+                val asc = boxes.maxOfOrNull { it.ascent } ?: (sizePx * 0.72f)
+                val desc = boxes.maxOfOrNull { it.descent } ?: (sizePx * 0.22f)
+                val sc = if (fullW > safeMaxW) (safeMaxW / fullW).coerceIn(0.32f, 1f) else 1f
+                allWrapped.add(WrappedMathLine(boxes, fullW, asc, desc, 0f, sc))
+                continue
+            }
+
+            // Greedy top-level operator break
+            val chunks = mutableListOf<List<MeasuredMathBox>>()
+            var cur = mutableListOf<MeasuredMathBox>()
+            var curW = 0f
+            var lastBreakIdx = -1
+            var isFirstLine = true
+
+            var idx = 0
+            while (idx < boxes.size) {
+                val b = boxes[idx]
+                val avail = if (isFirstLine) safeMaxW else (safeMaxW - contIndent).coerceAtLeast(48f)
+                if (b.isWrapCandidate && cur.isNotEmpty()) {
+                    lastBreakIdx = idx
+                }
+                if (curW + b.width > avail && cur.isNotEmpty()) {
+                    if (lastBreakIdx > 0 && lastBreakIdx >= idx - cur.size + 1) {
+                        val splitOffset = cur.size - (idx - lastBreakIdx)
+                        if (splitOffset in 1 until cur.size) {
+                            val left = cur.subList(0, splitOffset).toList()
+                            val carry = cur.subList(splitOffset, cur.size).toMutableList()
+                            chunks.add(left)
+                            cur = carry
+                            curW = cur.sumOf { it.width.toDouble() }.toFloat()
+                            lastBreakIdx = -1
+                            isFirstLine = false
+                            continue
+                        }
+                    }
+                    // Fallback: break before current candidate if right at it
+                    chunks.add(cur.toList())
+                    cur = mutableListOf()
+                    curW = 0f
+                    lastBreakIdx = -1
+                    isFirstLine = false
+                }
+                cur.add(b)
+                curW += b.width
+                idx++
+            }
+            if (cur.isNotEmpty()) chunks.add(cur.toList())
+
+            chunks.forEachIndexed { cIdx, chunk ->
+                val indent = if (cIdx == 0) 0f else contIndent
+                val w = chunk.sumOf { it.width.toDouble() }.toFloat()
+                val asc = chunk.maxOfOrNull { it.ascent } ?: (sizePx * 0.72f)
+                val desc = chunk.maxOfOrNull { it.descent } ?: (sizePx * 0.22f)
+                val avail = (safeMaxW - indent).coerceAtLeast(48f)
+                val sc = if (w > avail) (avail / w).coerceIn(0.32f, 1f) else 1f
+                allWrapped.add(WrappedMathLine(chunk, w, asc, desc, indent, sc))
+            }
+        }
+        return allWrapped
+    }
+
+    private fun delimiterWidth(delim: String, heightPx: Float, sizePx: Float): Float {
+        val factor = (heightPx / (sizePx * 1.4f)).coerceIn(1f, 2.2f)
+        return when (delim) {
+            "|", "‖" -> if (delim == "‖") sizePx * 0.34f else sizePx * 0.22f
+            "{", "}" -> sizePx * (0.36f + 0.08f * factor)
+            "(", ")" -> sizePx * (0.28f + 0.08f * factor)
+            "[", "]", "⌊", "⌋", "⌈", "⌉" -> sizePx * 0.32f
+            "⟨", "⟩" -> sizePx * (0.30f + 0.06f * factor)
+            else -> sizePx * 0.32f
+        }
+    }
+
+    private fun drawStretchyDelimiter(
+        canvas: Canvas,
+        delim: String,
+        x: Float,
+        w: Float,
+        topY: Float,
+        botY: Float,
+        sizePx: Float,
+        ink: Int,
+        isLeft: Boolean,
+    ) {
+        val thick = (sizePx * 0.064f).coerceIn(1.1f, 3.2f)
+        strokePaint.color = ink
+        strokePaint.strokeWidth = thick
+        val midY = (topY + botY) / 2f
+        val h = (botY - topY).coerceAtLeast(sizePx)
+        val inset = w * 0.22f
+        when (delim) {
+            "(" -> {
+                val p = Path().apply {
+                    moveTo(x + w - inset, topY)
+                    cubicTo(x + inset * 0.4f, topY + h * 0.24f, x + inset * 0.4f, botY - h * 0.24f, x + w - inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            ")" -> {
+                val p = Path().apply {
+                    moveTo(x + inset, topY)
+                    cubicTo(x + w - inset * 0.4f, topY + h * 0.24f, x + w - inset * 0.4f, botY - h * 0.24f, x + inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "[" -> {
+                val p = Path().apply {
+                    moveTo(x + w - inset, topY); lineTo(x + inset, topY); lineTo(x + inset, botY); lineTo(x + w - inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "]" -> {
+                val p = Path().apply {
+                    moveTo(x + inset, topY); lineTo(x + w - inset, topY); lineTo(x + w - inset, botY); lineTo(x + inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "{" -> {
+                val mx = x + w * 0.55f
+                val p = Path().apply {
+                    moveTo(x + w - inset * 0.6f, topY)
+                    quadTo(mx, topY, mx, topY + h * 0.14f)
+                    lineTo(mx, midY - h * 0.08f)
+                    quadTo(mx, midY, x + inset * 0.4f, midY)
+                    quadTo(mx, midY, mx, midY + h * 0.08f)
+                    lineTo(mx, botY - h * 0.14f)
+                    quadTo(mx, botY, x + w - inset * 0.6f, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "}" -> {
+                val mx = x + w * 0.45f
+                val p = Path().apply {
+                    moveTo(x + inset * 0.6f, topY)
+                    quadTo(mx, topY, mx, topY + h * 0.14f)
+                    lineTo(mx, midY - h * 0.08f)
+                    quadTo(mx, midY, x + w - inset * 0.4f, midY)
+                    quadTo(mx, midY, mx, midY + h * 0.08f)
+                    lineTo(mx, botY - h * 0.14f)
+                    quadTo(mx, botY, x + inset * 0.6f, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "|" -> {
+                val cx = x + w / 2f
+                canvas.drawLine(cx, topY, cx, botY, strokePaint)
+            }
+            "‖" -> {
+                val gap = max(thick * 1.9f, w * 0.28f)
+                val cx = x + w / 2f
+                canvas.drawLine(cx - gap / 2f, topY, cx - gap / 2f, botY, strokePaint)
+                canvas.drawLine(cx + gap / 2f, topY, cx + gap / 2f, botY, strokePaint)
+            }
+            "⟨" -> {
+                val p = Path().apply {
+                    moveTo(x + w - inset, topY); lineTo(x + inset, midY); lineTo(x + w - inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "⟩" -> {
+                val p = Path().apply {
+                    moveTo(x + inset, topY); lineTo(x + w - inset, midY); lineTo(x + inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "⌊" -> {
+                val p = Path().apply {
+                    moveTo(x + inset, topY); lineTo(x + inset, botY); lineTo(x + w - inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "⌋" -> {
+                val p = Path().apply {
+                    moveTo(x + w - inset, topY); lineTo(x + w - inset, botY); lineTo(x + inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "⌈" -> {
+                val p = Path().apply {
+                    moveTo(x + w - inset, topY); lineTo(x + inset, topY); lineTo(x + inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            "⌉" -> {
+                val p = Path().apply {
+                    moveTo(x + inset, topY); lineTo(x + w - inset, topY); lineTo(x + w - inset, botY)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            else -> {
+                val p = makeTextPaint(sizePx, serifNormal, ink)
+                canvas.drawText(delim, if (isLeft) x else x + w - p.measureText(delim), midY + sizePx * 0.35f, p)
+            }
+        }
+    }
+}
+
+private val equationSizeCache = ConcurrentHashMap<String, Pair<Float, Float>>()
+
+fun clearEquationSizeCache() {
+    equationSizeCache.clear()
+}
+
+/**
+ * Measures exact (widthPx, heightPx) of a multi-line or wrapped equation.
+ */
+fun measureMathEquationSizePx(
+    context: Context,
+    formula: String,
+    maxWidthPx: Float,
+    baseFontPx: Float,
+    inkColor: Int,
+    autoWrap: Boolean = true,
+): Pair<Float, Float> {
+    val cleanFormula = formula.ifBlank { "E = mc^2" }
+    val key = "${cleanFormula.hashCode()}|${cleanFormula.length}|${maxWidthPx.toInt()}|${baseFontPx.toInt()}|$autoWrap"
+    equationSizeCache[key]?.let { return it }
+    if (equationSizeCache.size > 400) equationSizeCache.clear()
+
+    val layout = MathCanvasLayout(context, inkColor)
+    val lines = cleanFormula.split('\n')
+    val lineGap = baseFontPx * 0.44f
+    var maxW = 0f
+    var totalH = 0f
+    val wrappedAll = mutableListOf<WrappedMathLine>()
+    for (line in lines) {
+        wrappedAll.addAll(layout.measureWrappedLines(line, baseFontPx, maxWidthPx, autoWrap))
+    }
+    wrappedAll.forEachIndexed { idx, wl ->
+        maxW = max(maxW, wl.totalWidth)
+        totalH += wl.scaledHeight + if (idx < wrappedAll.lastIndex) lineGap else 0f
+    }
+    val result = maxW.coerceAtLeast(baseFontPx * 1.2f) to totalH.coerceAtLeast(baseFontPx * 1.35f)
+    equationSizeCache[key] = result
+    return result
 }
 
 fun measureMathEquationHeightPx(
@@ -531,22 +841,53 @@ fun measureMathEquationHeightPx(
     maxWidthPx: Float,
     baseFontPx: Float,
     inkColor: Int,
-): Float {
-    val lines = formula.ifBlank { "E = mc^2" }.split('\n')
-    val layout = MathCanvasLayout(context, inkColor)
-    var totalH = 0f
-    val lineGap = baseFontPx * 0.42f
-    lines.forEachIndexed { idx, line ->
-        val raw = layout.measure(MathParser(line).parse(), baseFontPx)
-        val scale = if (raw.width > maxWidthPx && maxWidthPx > 20f) (maxWidthPx / raw.width).coerceIn(0.45f, 1f) else 1f
-        totalH += raw.height * scale + if (idx < lines.lastIndex) lineGap else 0f
+    autoWrap: Boolean = true,
+): Float = measureMathEquationSizePx(context, formula, maxWidthPx, baseFontPx, inkColor, autoWrap).second
+
+/**
+ * Shared optional box decoration drawer (used by PDF export & PNG export; NONE draws nothing!).
+ */
+fun drawEquationBoxDecoration(
+    canvas: Canvas,
+    rect: RectF,
+    boxStyle: EquationBoxStyle,
+    accentColor: Int = 0xFF2B579A.toInt(),
+) {
+    val r = 8f
+    val aR = android.graphics.Color.red(accentColor)
+    val aG = android.graphics.Color.green(accentColor)
+    val aB = android.graphics.Color.blue(accentColor)
+    when (boxStyle) {
+        EquationBoxStyle.NONE -> Unit
+        EquationBoxStyle.SOFT_CARD -> {
+            canvas.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(18, aR, aG, aB) })
+        }
+        EquationBoxStyle.THIN_BORDER -> {
+            canvas.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(115, aR, aG, aB)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.0f
+            })
+        }
+        EquationBoxStyle.HIGHLIGHT_TINT -> {
+            canvas.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(30, aR, aG, aB) })
+            canvas.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(85, aR, aG, aB)
+                style = Paint.Style.STROKE
+                strokeWidth = 0.9f
+            })
+        }
+        EquationBoxStyle.LEFT_ACCENT -> {
+            canvas.drawRoundRect(rect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(14, aR, aG, aB) })
+            val bar = RectF(rect.left, rect.top, rect.left + 3.2f, rect.bottom)
+            canvas.drawRoundRect(bar, 2f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor })
+        }
     }
-    return totalH.coerceAtLeast(baseFontPx * 1.4f)
 }
 
 /**
- * Draws a multi-line textbook math equation directly onto an Android Canvas (shared between PDF export & Compose!).
- * Returns total drawn height in pixels/points.
+ * Draws a multi-line / auto-wrapped textbook equation onto an Android Canvas.
+ * Shared 1:1 between Compose editor, floating overlays, PDF export, and transparent PNG export.
  */
 fun drawMathEquationOnCanvas(
     context: Context,
@@ -558,55 +899,144 @@ fun drawMathEquationOnCanvas(
     inkColor: Int,
     baseFontPx: Float,
     centerHorizontally: Boolean = true,
+    align: EquationAlign = if (centerHorizontally) EquationAlign.CENTER else EquationAlign.LEFT,
+    autoWrap: Boolean = true,
 ): Float {
-    val lines = formula.ifBlank { "E = mc^2" }.split('\n')
+    val cleanFormula = formula.ifBlank { "E = mc^2" }
     val layout = MathCanvasLayout(context, inkColor)
-    val lineGap = baseFontPx * 0.42f
-    var curY = topY
-    lines.forEachIndexed { idx, line ->
-        val raw = layout.measure(MathParser(line).parse(), baseFontPx)
-        val scale = if (raw.width > maxWidthPx && maxWidthPx > 20f) (maxWidthPx / raw.width).coerceIn(0.45f, 1f) else 1f
-        val drawW = raw.width * scale
-        val drawX = if (centerHorizontally) leftX + (maxWidthPx - drawW) / 2f else leftX
-        canvas.save()
-        canvas.translate(drawX, curY + raw.ascent * scale)
-        canvas.scale(scale, scale)
-        raw.draw(canvas, 0f, 0f)
-        canvas.restore()
-        curY += raw.height * scale + if (idx < lines.lastIndex) lineGap else 0f
+    val lines = cleanFormula.split('\n')
+    val lineGap = baseFontPx * 0.44f
+    val wrappedAll = mutableListOf<WrappedMathLine>()
+    for (line in lines) {
+        wrappedAll.addAll(layout.measureWrappedLines(line, baseFontPx, maxWidthPx, autoWrap))
     }
-    return (curY - topY).coerceAtLeast(baseFontPx * 1.4f)
+    var curY = topY
+    val blockMaxW = wrappedAll.maxOfOrNull { it.totalWidth } ?: 0f
+    wrappedAll.forEachIndexed { idx, wl ->
+        val rowDrawW = wl.totalWidth
+        val drawX = when (align) {
+            EquationAlign.CENTER -> {
+                if (wrappedAll.size > 1) leftX + (maxWidthPx - blockMaxW) / 2f + wl.indentPx
+                else leftX + (maxWidthPx - rowDrawW) / 2f
+            }
+            EquationAlign.RIGHT -> leftX + maxWidthPx - rowDrawW + wl.indentPx
+            EquationAlign.LEFT -> leftX + wl.indentPx
+        }.coerceAtLeast(leftX)
+
+        canvas.save()
+        canvas.translate(drawX, curY + wl.ascent * wl.scale)
+        canvas.scale(wl.scale, wl.scale)
+        var cx = 0f
+        for (b in wl.boxes) {
+            b.draw(canvas, cx, 0f)
+            cx += b.width
+        }
+        canvas.restore()
+        curY += wl.scaledHeight + if (idx < wrappedAll.lastIndex) lineGap else 0f
+    }
+    return (curY - topY).coerceAtLeast(baseFontPx * 1.35f)
 }
 
 /**
- * Jetpack Compose textbook equation preview & editor block renderer.
- * Uses the exact same Canvas math engine as PDF export for 1:1 visual parity.
+ * Renders an equation to a high-DPI PNG (transparent background by default) in app cache dir.
+ */
+fun renderEquationToPngFile(
+    context: Context,
+    formula: String,
+    label: String = "",
+    inkColor: Int = 0xFF1F242D.toInt(),
+    boxStyle: EquationBoxStyle = EquationBoxStyle.NONE,
+    align: EquationAlign = EquationAlign.CENTER,
+    scale: Float = 1.0f,
+    transparentBackground: Boolean = true,
+): File? = runCatching {
+    val maxW = 1400f
+    val fontPx = (52f * scale.coerceIn(0.6f, 2.0f))
+    val (eqW, eqH) = measureMathEquationSizePx(context, formula, maxW, fontPx, inkColor, autoWrap = true)
+    val labelH = if (label.isNotBlank()) fontPx * 0.85f else 0f
+    val padX = if (boxStyle == EquationBoxStyle.NONE) 28f else 48f
+    val padY = if (boxStyle == EquationBoxStyle.NONE) 24f else 42f
+    val w = ceil(eqW + padX * 2f).toInt().coerceIn(120, 2200)
+    val h = ceil(eqH + labelH + padY * 2f).toInt().coerceIn(80, 2200)
+
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    if (!transparentBackground) {
+        canvas.drawColor(android.graphics.Color.WHITE)
+    }
+    val rect = RectF(4f, 4f, w - 4f, h - 4f)
+    if (boxStyle != EquationBoxStyle.NONE) {
+        drawEquationBoxDecoration(canvas, rect, boxStyle)
+    }
+    var startY = padY
+    if (label.isNotBlank()) {
+        val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkColor
+            textSize = fontPx * 0.58f
+            typeface = resolveBengaliTypeface(context, "Noto Serif Bengali", bold = false, italic = false)
+        }
+        canvas.drawText(label, padX, startY + fontPx * 0.48f, lp)
+        startY += labelH
+    }
+    drawMathEquationOnCanvas(
+        context = context,
+        canvas = canvas,
+        formula = formula,
+        leftX = padX,
+        topY = startY,
+        maxWidthPx = w - padX * 2f,
+        inkColor = inkColor,
+        baseFontPx = fontPx,
+        align = align,
+        autoWrap = true,
+    )
+    val dir = File(context.cacheDir, "equations").apply { mkdirs() }
+    val out = File(dir, "equation_${System.currentTimeMillis()}.png")
+    FileOutputStream(out).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+    bmp.recycle()
+    out
+}.getOrNull()
+
+/**
+ * Jetpack Compose textbook equation renderer (matches PDF & PNG export 1:1).
+ * Set [wrapContentWidth] = true for compact borderless equations that don't waste horizontal space.
  */
 @Composable
 fun MathEquationView(
     formula: String,
     color: Color,
-    fontSizeSp: Float = 18f,
+    fontSizeSp: Float = 17.5f,
     centerHorizontally: Boolean = true,
+    align: EquationAlign = if (centerHorizontally) EquationAlign.CENTER else EquationAlign.LEFT,
+    autoWrap: Boolean = true,
+    maxWidthDp: Float = 440f,
+    wrapContentWidth: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val baseFontPx = with(density) { fontSizeSp * density.fontScale * density.density }
     val argb = color.toArgb()
-    val approxMaxW = with(density) { 300.dp.toPx() }
-    val heightPx = remember(formula, baseFontPx, argb) {
-        measureMathEquationHeightPx(context, formula, approxMaxW, baseFontPx, argb)
+    val maxWPx = with(density) { maxWidthDp.dp.toPx() }.coerceAtLeast(80f)
+    val (measuredW, measuredH) = remember(formula, baseFontPx, argb, maxWPx, autoWrap) {
+        measureMathEquationSizePx(context, formula, maxWPx, baseFontPx, argb, autoWrap)
     }
-    val heightDp = with(density) { (heightPx + 8f).toDp() }.coerceIn(32.dp, 260.dp)
+    val heightDp = with(density) { (measuredH + 6f).toDp() }.coerceIn(26.dp, 520.dp)
+    val widthMod = if (wrapContentWidth) {
+        val wDp = with(density) { (measuredW + 8f).toDp() }.coerceIn(28.dp, maxWidthDp.dp)
+        Modifier.width(wDp)
+    } else {
+        Modifier.fillMaxWidth()
+    }
 
     ComposeCanvas(
         modifier = modifier
-            .fillMaxWidth()
+            .then(widthMod)
             .height(heightDp),
     ) {
         drawIntoCanvas { c ->
-            val drawnH = measureMathEquationHeightPx(context, formula, size.width.coerceAtLeast(40f), baseFontPx, argb)
+            val availW = size.width.coerceAtLeast(36f)
+            val drawnH = measureMathEquationHeightPx(context, formula, availW, baseFontPx, argb, autoWrap)
             val topOffset = ((size.height - drawnH) / 2f).coerceAtLeast(0f)
             drawMathEquationOnCanvas(
                 context = context,
@@ -614,10 +1044,11 @@ fun MathEquationView(
                 formula = formula,
                 leftX = 0f,
                 topY = topOffset,
-                maxWidthPx = size.width.coerceAtLeast(40f),
+                maxWidthPx = availW,
                 inkColor = argb,
                 baseFontPx = baseFontPx,
-                centerHorizontally = centerHorizontally,
+                align = align,
+                autoWrap = autoWrap,
             )
         }
     }

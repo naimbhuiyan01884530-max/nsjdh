@@ -352,6 +352,7 @@ fun WordRibbonContainer(
                         when (state.activeRibbonTab) {
                             RibbonTab.HOME -> HomeRibbonContent(state, viewModel, onOpenSnippets, onOpenClipboard, onOpenGoTo, onOpenParaTools)
                             RibbonTab.INSERT -> InsertRibbonContent(
+                                state = state,
                                 viewModel = viewModel,
                                 onPickImage = onPickImage,
                                 onOpenTablePicker = onOpenTablePicker,
@@ -566,6 +567,7 @@ private fun HomeRibbonContent(
 
 @Composable
 private fun InsertRibbonContent(
+    state: EditorUiState,
     viewModel: EditorViewModel,
     onPickImage: () -> Unit,
     onOpenTablePicker: () -> Unit,
@@ -603,6 +605,20 @@ private fun InsertRibbonContent(
             RibbonActionTile(Icons.Outlined.BarChart, s.chart, Modifier.weight(1f), onOpenChart)
             RibbonActionTile(Icons.Outlined.AccountTree, s.diagram, Modifier.weight(1f), onOpenDiagram)
             RibbonActionTile(Icons.Outlined.Functions, s.equation, Modifier.weight(1f), onOpenEquation)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = state.equationModeEnabled,
+                onClick = viewModel::toggleEquationMode,
+                leadingIcon = { Icon(Icons.Outlined.Functions, null, modifier = Modifier.size(16.dp)) },
+                label = { Text(if (state.equationModeEnabled) "Eq Mode ON" else "Eq Mode", fontSize = 11.5.sp, maxLines = 1) },
+                modifier = Modifier.weight(1f),
+            )
+            RibbonActionTile(Icons.Outlined.Functions, "Convert LaTeX", Modifier.weight(1f), viewModel::convertAllLatexInDocument)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.QrCode2, s.qrBarcode, Modifier.weight(1f), onOpenQr)

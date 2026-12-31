@@ -78,9 +78,16 @@ import androidx.compose.material.icons.outlined.BorderOuter
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.WrapText
 import androidx.compose.material3.FilterChip
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
+import com.example.data.model.EquationAlign
+import com.example.data.model.EquationBoxStyle
 import com.example.data.model.ImageFilterMode
 import com.example.data.model.ImageFrameStyle
 import com.example.data.model.OverlayKind
@@ -116,13 +123,15 @@ fun OverlayActionMiniBar(
     onDelete: () -> Unit,
     onClose: () -> Unit,
     onCrop: (() -> Unit)? = null,
+    onEditEquationOverlay: (() -> Unit)? = null,
+    onPinEquationToFlow: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
     var showTextEditor by remember(item.id) { mutableStateOf(false) }
 
     val hasEditableText = item.kind in setOf(
-        OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT, OverlayKind.STAMP, OverlayKind.WORDART, OverlayKind.STICKER
+        OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT, OverlayKind.STAMP, OverlayKind.WORDART, OverlayKind.STICKER, OverlayKind.EQUATION
     )
     val supportsColors = item.kind != OverlayKind.SIGNATURE && item.kind != OverlayKind.IMAGE && item.kind != OverlayKind.REDACTION
 
@@ -197,8 +206,14 @@ fun OverlayActionMiniBar(
                 if (item.kind == OverlayKind.IMAGE && item.fileName != null && onCrop != null) {
                     LabeledOverlayChip(Icons.Outlined.Crop, "Crop", modifier = Modifier.weight(1f), onClick = onCrop)
                 }
+                if (item.kind == OverlayKind.EQUATION && onPinEquationToFlow != null) {
+                    LabeledOverlayChip(Icons.Outlined.PushPin, "Pin", modifier = Modifier.weight(1f), onClick = onPinEquationToFlow)
+                }
                 if (hasEditableText) {
-                    LabeledOverlayChip(Icons.Outlined.Edit, s.edit, modifier = Modifier.weight(1f)) { showTextEditor = true }
+                    LabeledOverlayChip(Icons.Outlined.Edit, s.edit, modifier = Modifier.weight(1f)) {
+                        if (item.kind == OverlayKind.EQUATION && onEditEquationOverlay != null) onEditEquationOverlay()
+                        else showTextEditor = true
+                    }
                 }
                 LabeledOverlayChip(Icons.Outlined.ContentCopy, "Copy", modifier = Modifier.weight(1f), onClick = onDuplicate)
                 LabeledOverlayChip(Icons.Outlined.FlipToFront, "Front", modifier = Modifier.weight(1f), onClick = onBringForward)
@@ -640,3 +655,185 @@ fun InlineImageActionPanel(
         }
     }
 }
+
+private val EquationColorSwatches: List<Pair<String, Int?>> = listOf(
+    "Auto" to null,
+    "Ink" to 0xFF1F242D.toInt(),
+    "Navy" to 0xFF1A3A6E.toInt(),
+    "Blue" to 0xFF1565C0.toInt(),
+    "Crimson" to 0xFF9E2A2B.toInt(),
+    "Green" to 0xFF1B5E20.toInt(),
+    "Purple" to 0xFF6A1B9A.toInt(),
+    "Teal" to 0xFF00695C.toInt(),
+)
+
+/**
+ * Full-width non-clipped docked control panel for a selected inline Equation block.
+ * Keeps the equation itself pure and borderless on the page while putting every tool within thumb reach.
+ */
+@Composable
+fun EquationActionPanel(
+    block: DocBlock.Equation,
+    onUpdate: (DocBlock.Equation) -> Unit,
+    onEditLatex: () -> Unit,
+    onFloatOnPage: () -> Unit,
+    onDuplicate: () -> Unit,
+    onCopyLatex: () -> Unit,
+    onCopyUnicode: () -> Unit,
+    onExportPng: () -> Unit,
+    onDelete: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val s = LocalUiStrings.current
+    Surface(
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 264.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Header row: Badge, Scale +/-, Close
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = "∑ ${block.boxStyle.label} • ${(block.scale * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    IconButton(onClick = { onUpdate(block.copy(scale = (block.scale - 0.1f).coerceIn(0.6f, 2.0f))) }) {
+                        Icon(Icons.Outlined.Remove, "Smaller equation", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { onUpdate(block.copy(scale = (block.scale + 0.1f).coerceIn(0.6f, 2.0f))) }) {
+                        Icon(Icons.Outlined.Add, "Larger equation", modifier = Modifier.size(18.dp))
+                    }
+                }
+                IconButton(onClick = onClose, modifier = Modifier.testTag("equation_panel_close")) {
+                    Icon(Icons.Outlined.Close, s.close, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            // Primary actions row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LabeledOverlayChip(Icons.Outlined.Edit, "Edit", modifier = Modifier.weight(1f), onClick = onEditLatex)
+                LabeledOverlayChip(Icons.Outlined.OpenInFull, "Float", modifier = Modifier.weight(1f), onClick = onFloatOnPage)
+                LabeledOverlayChip(Icons.Outlined.ContentCopy, "Copy", modifier = Modifier.weight(1f), onClick = onDuplicate)
+                LabeledOverlayChip(Icons.Outlined.Image, "PNG", modifier = Modifier.weight(1f), onClick = onExportPng)
+                LabeledOverlayChip(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = s.delete,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDelete,
+                )
+            }
+
+            // Alignment + Density + Auto-Wrap + Copy LaTeX/Unicode
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MiniBarButton(
+                    icon = Icons.AutoMirrored.Outlined.FormatAlignLeft,
+                    desc = "Align left",
+                    active = block.align == EquationAlign.LEFT,
+                ) { onUpdate(block.copy(align = EquationAlign.LEFT)) }
+                MiniBarButton(
+                    icon = Icons.Outlined.FormatAlignCenter,
+                    desc = "Align center",
+                    active = block.align == EquationAlign.CENTER,
+                ) { onUpdate(block.copy(align = EquationAlign.CENTER)) }
+                MiniBarButton(
+                    icon = Icons.AutoMirrored.Outlined.FormatAlignRight,
+                    desc = "Align right",
+                    active = block.align == EquationAlign.RIGHT,
+                ) { onUpdate(block.copy(align = EquationAlign.RIGHT)) }
+                Spacer(Modifier.width(4.dp))
+                FilterChip(
+                    selected = block.isCompact,
+                    onClick = { onUpdate(block.copy(isCompact = !block.isCompact)) },
+                    label = { Text("Compact", fontSize = 11.sp, maxLines = 1) },
+                )
+                FilterChip(
+                    selected = block.autoWrap,
+                    onClick = { onUpdate(block.copy(autoWrap = !block.autoWrap)) },
+                    leadingIcon = { Icon(Icons.Outlined.WrapText, null, modifier = Modifier.size(14.dp)) },
+                    label = { Text("Wrap", fontSize = 11.sp, maxLines = 1) },
+                )
+                TextButton(onClick = onCopyLatex) { Text("LaTeX", fontSize = 11.5.sp) }
+                TextButton(onClick = onCopyUnicode) { Text("Unicode", fontSize = 11.5.sp) }
+            }
+
+            // Box style chips (Clean = default borderless!)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EquationBoxStyle.entries.forEach { st ->
+                    FilterChip(
+                        selected = block.boxStyle == st,
+                        onClick = { onUpdate(block.copy(boxStyle = st)) },
+                        label = { Text(st.label, fontSize = 11.sp, maxLines = 1) },
+                    )
+                }
+            }
+
+            // Ink color swatches
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EquationColorSwatches.forEach { (name, argb) ->
+                    val selected = block.inkColorArgb == argb
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(argb?.let { Color(it) } ?: MaterialTheme.colorScheme.surfaceVariant)
+                            .border(
+                                width = if (selected) 2.5.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = CircleShape,
+                            )
+                            .clickable { onUpdate(block.copy(inkColorArgb = argb)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (argb == null) {
+                            Text("A", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

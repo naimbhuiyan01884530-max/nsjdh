@@ -131,11 +131,12 @@ fun LivePdfPreviewScreen(
         } else {
             isLoading = true
             val tmp = File(context.cacheDir, "preview_${document.id}.pdf")
-            val result = runCatching {
-                tmp.outputStream().use { PdfExportEngine.exportPdf(context, document, it) }
-                PdfStudioEngine.invalidateFileCache(tmp)
-                val cnt = PdfStudioEngine.getPageCount(tmp)
-                cnt
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    tmp.outputStream().use { PdfExportEngine.exportPdf(context, document, it) }
+                    PdfStudioEngine.invalidateFileCache(tmp)
+                    PdfStudioEngine.getPageCount(tmp)
+                }
             }
             result.onSuccess { cnt ->
                 pageCount = cnt

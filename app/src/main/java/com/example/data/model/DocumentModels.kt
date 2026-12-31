@@ -203,6 +203,7 @@ enum class OverlayKind(val label: String) {
     IMAGE("Image"),
     WORDART("WordArt"),
     STICKER("Sticker"),
+    EQUATION("Equation"),
 }
 
 enum class ImageFrameStyle(val label: String) {
@@ -212,6 +213,20 @@ enum class ImageFrameStyle(val label: String) {
     SHADOW("Shadow"),
     DOUBLE_FRAME("Double"),
     NEWSPAPER("Border"),
+}
+
+enum class EquationBoxStyle(val label: String) {
+    NONE("Clean"),
+    SOFT_CARD("Soft"),
+    THIN_BORDER("Border"),
+    HIGHLIGHT_TINT("Tint"),
+    LEFT_ACCENT("Accent"),
+}
+
+enum class EquationAlign(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right"),
 }
 
 enum class TableBorderStyle(val label: String) {
@@ -450,8 +465,14 @@ sealed class DocBlock {
 
     data class Equation(
         override val id: String = UUID.randomUUID().toString(),
-        val formula: String = "E = mc²",
+        val formula: String = "E = mc^2",
         val label: String = "",
+        val boxStyle: EquationBoxStyle = EquationBoxStyle.NONE,
+        val align: EquationAlign = EquationAlign.CENTER,
+        val scale: Float = 1.0f,
+        val inkColorArgb: Int? = null,
+        val isCompact: Boolean = false,
+        val autoWrap: Boolean = true,
     ) : DocBlock()
 
     data class CodeBlockQr(

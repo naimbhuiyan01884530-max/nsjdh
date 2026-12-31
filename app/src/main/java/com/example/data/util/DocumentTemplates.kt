@@ -198,7 +198,7 @@ object DocumentTemplates {
                     p("1. Introduction", ParagraphKind.HEADING_1, defaultFont),
                     p("", ParagraphKind.NORMAL, defaultFont),
                     p("2. Methodology", ParagraphKind.HEADING_1, defaultFont),
-                    DocBlock.Equation(formula = "f(x) = ∑ (xᵢ - μ)² / N", label = "(1)"),
+                    DocBlock.Equation(formula = "f(x) = \\sum_{i=1}^{N} (x_i - \\mu)^2 / N", label = ""),
                     p("3. Results", ParagraphKind.HEADING_1, defaultFont),
                     DocBlock.ListOfFigures(),
                     DocBlock.Bibliography(style = CitationStyle.APA),

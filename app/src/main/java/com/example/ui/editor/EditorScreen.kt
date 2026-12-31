@@ -176,6 +176,7 @@ fun EditorScreen(
     var showDiagramEditor by remember { mutableStateOf<DocBlock.Diagram?>(null) }
     var showNewDiagram by remember { mutableStateOf(false) }
     var showEquationEditor by remember { mutableStateOf<DocBlock.Equation?>(null) }
+    var showEquationOverlayEditor by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
     var showNewEquation by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     var showCoverEditor by remember { mutableStateOf<DocBlock.CoverPage?>(null) }
@@ -517,6 +518,8 @@ fun EditorScreen(
             add(CommandEntry(s.chart, s.tabInsert) { showNewChart = true })
             add(CommandEntry(s.diagram, s.tabInsert) { showNewDiagram = true })
             add(CommandEntry(s.equation, s.tabInsert) { showNewEquation = true })
+            add(CommandEntry(if (state.equationModeEnabled) "Equation Mode: ON (Turn Off)" else "Equation Mode: OFF (Turn On)", s.tabInsert) { viewModel.toggleEquationMode() })
+            add(CommandEntry("Convert All LaTeX to Equations", s.tabInsert) { viewModel.convertAllLatexInDocument() })
             add(CommandEntry(s.qrBarcode, s.tabInsert) { showQr = true })
             add(CommandEntry(s.coverPage, s.tabInsert) { showNewCover = true })
             add(CommandEntry(s.toc, s.tabInsert) { viewModel.insertToc() })
@@ -1180,7 +1183,7 @@ fun EditorScreen(
                                                                                 is DocBlock.PageBreak -> PageBreakBlockItem(isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.Chart -> ChartBlockItem(block, isAct, pInk, pMuted, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.Diagram -> DiagramBlockItem(block, isAct, pInk, pMuted, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                                                is DocBlock.Equation -> EquationBlockItem(block, isAct, pInk, pMuted, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
+                                                                                is DocBlock.Equation -> EquationBlockItem(block, isAct, pInk, pMuted, selectBlk) { showEquationEditor = block }
                                                                                 is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, pInk, pMuted, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -1327,7 +1330,7 @@ fun EditorScreen(
                                     is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.Chart -> ChartBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.Diagram -> DiagramBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
-                                    is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showEquationEditor = block }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk) { showEquationEditor = block }
                                     is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -1363,6 +1366,46 @@ fun EditorScreen(
                         state.document.blocks.firstOrNull { it.id == state.activeBlockId } as? DocBlock.Image
                     } else null
                 }
+                val selectedInlineEquation = remember(state.document.blocks, state.activeBlockId, selectedOverlay) {
+                    if (selectedOverlay == null) {
+                        state.document.blocks.firstOrNull { it.id == state.activeBlockId } as? DocBlock.Equation
+                    } else null
+                }
+
+                // Live Smart Math Detection Chip (one-tap Convert -> Equation!)
+                val mathSug = state.detectedMathSuggestion
+                if (mathSug != null && selectedOverlay == null && selectedInlineImage == null && selectedInlineEquation == null && state.viewMode != EditorViewMode.READING) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        ) {
+                            Text(
+                                text = if (mathSug.isEmbeddedExtract) "∑ LaTeX found in text" else "∑ Math detected",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            TextButton(onClick = viewModel::acceptDetectedMathSuggestion) {
+                                Text(
+                                    if (mathSug.isEmbeddedExtract) "Extract" else "Convert",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            TextButton(onClick = viewModel::dismissDetectedMathSuggestion) {
+                                Text("Dismiss", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+
                 if (selectedOverlay != null && state.viewMode != EditorViewMode.READING) {
                     OverlayActionMiniBar(
                         item = selectedOverlay,
@@ -1376,6 +1419,12 @@ fun EditorScreen(
                         onClose = { viewModel.selectOverlay(null) },
                         onCrop = if (selectedOverlay.kind == com.example.data.model.OverlayKind.IMAGE && selectedOverlay.fileName != null) {
                             { cropOverlayTarget = selectedOverlay }
+                        } else null,
+                        onEditEquationOverlay = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
+                            { showEquationOverlayEditor = selectedOverlay }
+                        } else null,
+                        onPinEquationToFlow = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
+                            { viewModel.pinEquationOverlayToFlow(selectedOverlay.id) }
                         } else null,
                         modifier = Modifier.testTag("overlay_action_mini_bar"),
                     )
@@ -1396,10 +1445,35 @@ fun EditorScreen(
                         onClose = viewModel::clearActiveBlock,
                         modifier = Modifier.testTag("inline_image_action_panel"),
                     )
+                } else if (selectedInlineEquation != null && state.viewMode != EditorViewMode.READING) {
+                    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+                    EquationActionPanel(
+                        block = selectedInlineEquation,
+                        onUpdate = viewModel::updateEquationBlock,
+                        onEditLatex = { showEquationEditor = selectedInlineEquation },
+                        onFloatOnPage = { viewModel.floatEquationBlock(selectedInlineEquation.id) },
+                        onDuplicate = { viewModel.duplicateEquation(selectedInlineEquation.id) },
+                        onCopyLatex = { clip.setText(androidx.compose.ui.text.AnnotatedString(selectedInlineEquation.formula)) },
+                        onCopyUnicode = { clip.setText(androidx.compose.ui.text.AnnotatedString(latexToUnicodePlain(selectedInlineEquation.formula))) },
+                        onExportPng = {
+                            viewModel.exportEquationPng(selectedInlineEquation) { file ->
+                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "image/png"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(android.content.Intent.createChooser(intent, "Share Equation PNG"))
+                            }
+                        },
+                        onDelete = { viewModel.deleteBlock(selectedInlineEquation.id) },
+                        onClose = viewModel::clearActiveBlock,
+                        modifier = Modifier.testTag("equation_action_panel"),
+                    )
                 }
 
                 // Quick Undo / Redo / Page-Jump / Zoom Floating Pill (unified real page count!)
-                if (!state.ribbonExpanded && selectedOverlay == null && selectedInlineImage == null && state.viewMode != EditorViewMode.READING) {
+                if (!state.ribbonExpanded && selectedOverlay == null && selectedInlineImage == null && selectedInlineEquation == null && state.viewMode != EditorViewMode.READING) {
                     val totalPages = unifiedTotalPages
                     val curPage = (clampedActivePageIdx + 1).coerceIn(1, totalPages)
                     Surface(
@@ -1454,6 +1528,14 @@ fun EditorScreen(
                                         modifier = Modifier.size(17.dp),
                                     )
                                 }
+                            }
+                            TextButton(onClick = viewModel::toggleEquationMode) {
+                                Text(
+                                    text = "∑",
+                                    fontSize = 14.sp,
+                                    fontWeight = if (state.equationModeEnabled) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (state.equationModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                             TextButton(onClick = { viewModel.setZoom(if (state.zoomPercent != 1f) 1f else 1.25f) }) {
                                 Text("${(state.zoomPercent * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
@@ -1593,8 +1675,38 @@ fun EditorScreen(
     showChartEditor?.let { ch -> ChartEditorDialog(ch, { showChartEditor = null }) { t, ti, l, v, leg -> viewModel.updateChart(ch.id, t, ti, l, v, leg) } }
     if (showNewDiagram) DiagramEditorDialog(null, { showNewDiagram = false }, viewModel::insertDiagram)
     showDiagramEditor?.let { dg -> DiagramEditorDialog(dg, { showDiagramEditor = null }) { t, ti, n -> viewModel.updateDiagram(dg.id, t, ti, n) } }
-    if (showNewEquation) EquationBuilderDialog(null, { showNewEquation = false }, viewModel::insertEquation)
-    showEquationEditor?.let { eq -> EquationBuilderDialog(eq, { showEquationEditor = null }) { f, l -> viewModel.updateEquation(eq.id, f, l) } }
+    if (showNewEquation) EquationStudioDialog(
+        initial = null,
+        onDismiss = { showNewEquation = false },
+        onSave = viewModel::insertEquationBlock,
+        onSaveAsFloating = { f, c, bx -> viewModel.insertFloatingEquation(f, c, bx) },
+    )
+    showEquationEditor?.let { eq ->
+        EquationStudioDialog(
+            initial = eq,
+            onDismiss = { showEquationEditor = null },
+            onSave = viewModel::updateEquationBlock,
+        )
+    }
+    showEquationOverlayEditor?.let { ov ->
+        EquationStudioDialog(
+            initial = null,
+            initialFormulaOverride = ov.text,
+            onDismiss = { showEquationOverlayEditor = null },
+            onSave = { eq ->
+                val fill = when (eq.boxStyle) {
+                    com.example.data.model.EquationBoxStyle.SOFT_CARD -> 0x102B579A
+                    com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT -> 0x1C2B579A
+                    else -> 0x00000000
+                }
+                val sw = when (eq.boxStyle) {
+                    com.example.data.model.EquationBoxStyle.THIN_BORDER, com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT -> 1f
+                    else -> 0f
+                }
+                viewModel.updateOverlay(ov.copy(text = eq.formula, textColorArgb = eq.inkColorArgb ?: ov.textColorArgb, fillArgb = fill, strokeWidthDp = sw))
+            },
+        )
+    }
     if (showQr) QrBarcodeDialog({ showQr = false }, viewModel::insertQrBarcode)
     if (showNewCover) CoverPageDialog(null, { showNewCover = false }, viewModel::insertCoverPage)
     showCoverEditor?.let { cv -> CoverPageDialog(cv, { showCoverEditor = null }) { st, ti, sub, au, d -> viewModel.updateCoverPage(cv.id, st, ti, sub, au, d) } }

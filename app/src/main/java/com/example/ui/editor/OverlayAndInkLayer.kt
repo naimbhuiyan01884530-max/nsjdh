@@ -720,6 +720,27 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
                 )
             }
         }
+        OverlayKind.EQUATION -> {
+            val hasFill = (item.fillArgb ushr 24) > 0
+            val hasBorder = item.strokeWidthDp > 0.2f && (item.strokeArgb ushr 24) > 0
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (hasFill) Modifier.clip(RoundedCornerShape(8.dp)).background(Color(item.fillArgb)) else Modifier)
+                    .then(if (hasBorder) Modifier.border(item.strokeWidthDp.dp, Color(item.strokeArgb), RoundedCornerShape(8.dp)) else Modifier)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MathEquationView(
+                    formula = item.text.ifBlank { "E = mc^2" },
+                    color = Color(item.textColorArgb),
+                    fontSizeSp = (16f * (item.wFrac / 0.55f).coerceIn(0.65f, 1.4f)),
+                    align = com.example.data.model.EquationAlign.CENTER,
+                    autoWrap = true,
+                    maxWidthDp = 360f,
+                )
+            }
+        }
         OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT -> {
             val bg = if (item.kind == OverlayKind.STICKY_NOTE && (item.fillArgb ushr 24) == 0) Color(0xFFFFF4B8) else Color(item.fillArgb)
             Box(

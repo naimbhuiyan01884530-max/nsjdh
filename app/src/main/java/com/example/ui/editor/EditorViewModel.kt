@@ -59,8 +59,13 @@ import com.example.data.model.RibbonTab
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.WordDocument
+import com.example.data.model.EquationAlign
+import com.example.data.model.EquationBoxStyle
+import com.example.data.util.DetectedMathMatch
 import com.example.data.util.DiffAndReadability
 import com.example.data.util.ImageHelper
+import com.example.data.util.MathAutoDetector
+import com.example.data.util.TextMathPart
 import com.example.data.util.ProofingEngine
 import com.example.data.util.SecurityUtil
 import com.example.data.util.TableFormulaEngine
@@ -140,6 +145,16 @@ data class EditorUiState(
     val scrollToPageEvent: Pair<Long, Int>? = null,
     val autoRecoverDraft: WordDocument? = null,
     val statusMessage: String? = null,
+    // Equation Mode & Smart Auto-Detection
+    val equationModeEnabled: Boolean = false,
+    val detectedMathSuggestion: MathSuggestion? = null,
+)
+
+data class MathSuggestion(
+    val blockId: String,
+    val match: DetectedMathMatch,
+    val sourceText: String,
+    val isEmbeddedExtract: Boolean = false,
 )
 
 data class FocusSliceTarget(
@@ -205,6 +220,7 @@ class EditorViewModel(
                     activeParagraph = firstP,
                     stats = stats,
                     autoRecoverDraft = recovery,
+                    equationModeEnabled = prefs.equationModeEnabled,
                     lastSavedLabel = formatTime(loaded.updatedAt),
                 )
             }
@@ -367,6 +383,7 @@ class EditorViewModel(
         }
         val protectOverlaySelection = _uiState.value.selectedOverlayId != null &&
             (System.currentTimeMillis() - lastOverlaySelectedAtMs) < 900L
+        val sug = if (p != null) buildMathSuggestion(blockId, p.text) else null
         _uiState.update {
             it.copy(
                 activeBlockId = blockId,
@@ -374,6 +391,7 @@ class EditorViewModel(
                 activeParagraph = p,
                 selectedOverlayId = if (protectOverlaySelection) it.selectedOverlayId else null,
                 activeStyle = if (p != null) RichTextHelper.effectiveStyleAt(p.spans, selection) else InlineStyle(),
+                detectedMathSuggestion = sug,
             )
         }
     }
@@ -399,8 +417,38 @@ class EditorViewModel(
                     }
                     return
                 }
+                // Enter auto-convert: strong LaTeX always converts; simple fractions/powers convert in Equation Mode
+                val eqMode = _uiState.value.equationModeEnabled
+                val autoMatch = if (existing.text.isNotBlank() && diffIdx >= existing.text.trimEnd().length) {
+                    MathAutoDetector.detectEquation(existing.text, strictForAutoEnter = !eqMode)
+                } else null
+                if (autoMatch != null && (eqMode || autoMatch.isStrongLatex || autoMatch.confidence >= 0.84f) && validateLatexSyntax(autoMatch.formula) == null) {
+                    convertParagraphToEquation(blockId, autoMatch, addBlankAfter = true, message = "Converted to equation • Undo to keep as text")
+                    return
+                }
                 splitParagraph(blockId, diffIdx)
                 return
+            }
+        }
+
+        val pastedLen = newText.length - existing.text.length
+        if (pastedLen >= 6) {
+            val changed = MathAutoDetector.findChangedRange(existing.text, newText)
+            if (changed != null && tryAutoExtractMathFromPaste(existing, newText, changed)) {
+                return
+            }
+        }
+
+        if (_uiState.value.equationModeEnabled) {
+            val trimmed = newText.trim()
+            val closedDisplay = (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) ||
+                (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4)
+            if (closedDisplay) {
+                val match = MathAutoDetector.detectEquation(trimmed, strictForAutoEnter = false)
+                if (match != null && validateLatexSyntax(match.formula) == null) {
+                    convertParagraphToEquation(blockId, match, addBlankAfter = true, message = "Equation created • Undo for raw text")
+                    return
+                }
             }
         }
 
@@ -428,6 +476,7 @@ class EditorViewModel(
             newCursorPage = if (bIdx >= 0) findPageForParagraphCursor(nextSlices, blockId, bIdx, newSelection.end) else null
             crossedPage = newCursorPage != null && newCursorPage != _uiState.value.activePdfPageIndex
         }
+        val suggestion = buildMathSuggestion(blockId, newText)
         _uiState.update {
             it.copy(
                 document = updatedDoc,
@@ -438,6 +487,7 @@ class EditorViewModel(
                 activePdfPageIndex = newCursorPage ?: it.activePdfPageIndex,
                 focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, newSelection.end) else it.focusSliceTarget,
                 scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else it.scrollToPageEvent,
+                detectedMathSuggestion = suggestion,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
@@ -554,11 +604,29 @@ class EditorViewModel(
             globalCursor,
         )
 
-        // Pressing Enter inside a slice splits paragraph cleanly
         if (newSliceText.length == oldSlice.length + 1) {
             val diffLocal = findSingleInsertIndex(oldSlice, newSliceText)
             if (diffLocal != -1 && newSliceText[diffLocal] == '\n') {
-                splitParagraph(blockId, s + diffLocal)
+                val globalSplit = s + diffLocal
+                val lineStart = existing.text.lastIndexOf('\n', startIndex = (globalSplit - 1).coerceAtLeast(0)).let { if (it == -1) 0 else it + 1 }
+                val lineText = existing.text.substring(lineStart, globalSplit)
+                val eqMode = _uiState.value.equationModeEnabled
+                val lineMatch = if (lineText.isNotBlank()) {
+                    MathAutoDetector.detectEquation(lineText, strictForAutoEnter = !eqMode)
+                } else null
+                if (lineMatch != null && (eqMode || lineMatch.isStrongLatex || lineMatch.confidence >= 0.84f) && validateLatexSyntax(lineMatch.formula) == null) {
+                    replaceRangeWithEquation(existing, lineStart, globalSplit, lineMatch, "Converted to equation • Undo to keep as text")
+                    return
+                }
+                splitParagraph(blockId, globalSplit)
+                return
+            }
+        }
+
+        val pastedLen = newSliceText.length - oldSlice.length
+        if (pastedLen >= 6) {
+            val changed = MathAutoDetector.findChangedRange(existing.text, newFullText)
+            if (changed != null && tryAutoExtractMathFromPaste(existing, newFullText, changed)) {
                 return
             }
         }
@@ -574,7 +642,6 @@ class EditorViewModel(
         pushUndoSnapshot(doc, force = false)
         val activeP = updatedDoc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph
 
-        // Detect if typing pushed the cursor across a page boundary into the next slice
         val nextSlices = paginateBlocks(
             blocks = updatedDoc.blocks,
             setup = updatedDoc.pageSetup,
@@ -587,6 +654,7 @@ class EditorViewModel(
         } else null
         val prevPage = _uiState.value.activePdfPageIndex
         val crossedPage = newCursorPage != null && newCursorPage != prevPage
+        val suggestion = buildMathSuggestion(blockId, newFullText)
 
         _uiState.update {
             it.copy(
@@ -598,6 +666,7 @@ class EditorViewModel(
                 activePdfPageIndex = newCursorPage ?: it.activePdfPageIndex,
                 focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, globalCursor) else it.focusSliceTarget,
                 scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else it.scrollToPageEvent,
+                detectedMathSuggestion = suggestion,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
@@ -1471,8 +1540,358 @@ class EditorViewModel(
         }
     }
 
+    private val dismissedMathTexts = mutableMapOf<String, String>()
+
+    fun toggleEquationMode() {
+        val next = !_uiState.value.equationModeEnabled
+        _uiState.update {
+            it.copy(
+                equationModeEnabled = next,
+                statusMessage = if (next) "Equation Mode ON — math converts automatically" else "Equation Mode OFF",
+            )
+        }
+        viewModelScope.launch { preferences.setEquationModeEnabled(next) }
+    }
+
+    private fun convertParagraphToEquation(
+        blockId: String,
+        match: DetectedMathMatch,
+        addBlankAfter: Boolean,
+        message: String,
+    ) {
+        val eqBlock = DocBlock.Equation(
+            formula = match.formula,
+            label = match.caption,
+            boxStyle = EquationBoxStyle.NONE,
+            align = EquationAlign.CENTER,
+            scale = 1.0f,
+            autoWrap = true,
+        )
+        val blankAfter = if (addBlankAfter) DocBlock.Paragraph(text = "") else null
+        updateDocument(forceUndo = true) { doc ->
+            val nextBlocks = mutableListOf<DocBlock>()
+            for (b in doc.blocks) {
+                if (b.id == blockId) {
+                    nextBlocks.add(eqBlock)
+                    if (blankAfter != null) nextBlocks.add(blankAfter)
+                } else nextBlocks.add(b)
+            }
+            doc.copy(blocks = nextBlocks)
+        }
+        _uiState.update {
+            it.copy(
+                activeBlockId = blankAfter?.id ?: eqBlock.id,
+                focusBlockId = blankAfter?.id,
+                activeParagraph = blankAfter,
+                detectedMathSuggestion = null,
+                statusMessage = message,
+            )
+        }
+    }
+
+    private fun buildMathSuggestion(blockId: String, text: String): MathSuggestion? {
+        if (text.length < 2 || text.length > 25_000) return null
+        if (dismissedMathTexts[blockId] == text) return null
+        val wholeMatch = if (text.length <= 2000) MathAutoDetector.detectEquation(text, strictForAutoEnter = false) else null
+        if (wholeMatch != null) {
+            return MathSuggestion(blockId, wholeMatch, text, isEmbeddedExtract = false)
+        }
+        if (text.contains('\\') || text.contains("$$")) {
+            val parts = MathAutoDetector.splitEmbeddedLatexBlocks(text)
+            val firstEq = parts.firstOrNull { it.isMath && validateLatexSyntax(it.text) == null }
+            if (firstEq != null) {
+                return MathSuggestion(
+                    blockId = blockId,
+                    match = DetectedMathMatch("", firstEq.text, isStrongLatex = true, confidence = 0.96f),
+                    sourceText = text,
+                    isEmbeddedExtract = true,
+                )
+            }
+        }
+        return null
+    }
+
+    private fun sliceParagraphKeepingSpans(
+        src: DocBlock.Paragraph,
+        start: Int,
+        end: Int,
+        newId: String = UUID.randomUUID().toString(),
+    ): DocBlock.Paragraph {
+        val safeStart = start.coerceIn(0, src.text.length)
+        val safeEnd = end.coerceIn(safeStart, src.text.length)
+        val subText = src.text.substring(safeStart, safeEnd)
+        val subSpans = src.spans.mapNotNull { sp ->
+            val s = maxOf(sp.start, safeStart) - safeStart
+            val e = minOf(sp.end, safeEnd) - safeStart
+            if (e > s) sp.copy(start = s, end = e) else null
+        }
+        return src.copy(id = newId, text = subText, spans = subSpans)
+    }
+
+    private fun trimBoundaryNewlinesKeepingSpans(p: DocBlock.Paragraph): DocBlock.Paragraph {
+        var s = 0
+        var e = p.text.length
+        while (s < e && (p.text[s] == '\n' || p.text[s] == '\r')) s++
+        while (e > s && (p.text[e - 1] == '\n' || p.text[e - 1] == '\r')) e--
+        return if (s == 0 && e == p.text.length) p else sliceParagraphKeepingSpans(p, s, e, newId = p.id)
+    }
+
+    private fun replaceRangeWithEquation(
+        existing: DocBlock.Paragraph,
+        rangeStart: Int,
+        rangeEnd: Int,
+        match: DetectedMathMatch,
+        message: String,
+    ) {
+        val s = rangeStart.coerceIn(0, existing.text.length)
+        val e = rangeEnd.coerceIn(s, existing.text.length)
+        val eqBlock = DocBlock.Equation(
+            formula = match.formula,
+            label = match.caption,
+            boxStyle = EquationBoxStyle.NONE,
+            align = EquationAlign.CENTER,
+            scale = 1.0f,
+            autoWrap = true,
+        )
+        val beforeP = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(existing, 0, s, newId = existing.id))
+        val afterP = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(existing, e, existing.text.length))
+        val replacement = mutableListOf<DocBlock>()
+        if (beforeP.text.isNotBlank()) replacement.add(beforeP)
+        replacement.add(eqBlock)
+        val focusTarget = if (afterP.text.isNotBlank()) afterP else DocBlock.Paragraph(text = "")
+        replacement.add(focusTarget)
+
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.flatMap { if (it.id == existing.id) replacement else listOf(it) })
+        }
+        _uiState.update {
+            it.copy(
+                activeBlockId = focusTarget.id,
+                focusBlockId = focusTarget.id,
+                activeParagraph = focusTarget,
+                activeSelection = TextRange.Zero,
+                detectedMathSuggestion = null,
+                statusMessage = message,
+            )
+        }
+    }
+
+    private fun tryAutoExtractMathFromPaste(
+        existing: DocBlock.Paragraph,
+        newFullText: String,
+        changedRange: IntRange,
+    ): Boolean {
+        val pastedStart = changedRange.first.coerceIn(0, newFullText.length)
+        val pastedEnd = (changedRange.last + 1).coerceIn(pastedStart, newFullText.length)
+        val pasted = newFullText.substring(pastedStart, pastedEnd)
+        if (pasted.length < 6) return false
+
+        val wholePaste = MathAutoDetector.isStrongLatexPaste(pasted)
+        val parts = if (wholePaste != null && validateLatexSyntax(wholePaste.formula) == null) {
+            listOf(TextMathPart(isMath = true, startIndex = 0, endIndex = pasted.length, text = wholePaste.formula, caption = wholePaste.caption))
+        } else {
+            val split = MathAutoDetector.splitEmbeddedLatexBlocks(pasted)
+            val validMathCount = split.count { it.isMath && validateLatexSyntax(it.text) == null }
+            if (validMathCount == 0) return false
+            split.map { part ->
+                if (part.isMath && validateLatexSyntax(part.text) != null) part.copy(isMath = false) else part
+            }
+        }
+
+        val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newFullText, existing.spans)
+        val updatedSource = existing.copy(text = newFullText, spans = adjustedSpans)
+
+        val replacement = mutableListOf<DocBlock>()
+        val before = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(updatedSource, 0, pastedStart, newId = existing.id))
+        if (before.text.isNotBlank()) replacement.add(before)
+
+        var eqCount = 0
+        for (part in parts) {
+            if (part.isMath) {
+                eqCount++
+                replacement.add(
+                    DocBlock.Equation(
+                        formula = part.text,
+                        label = part.caption,
+                        boxStyle = EquationBoxStyle.NONE,
+                        align = EquationAlign.CENTER,
+                        scale = 1.0f,
+                        autoWrap = true,
+                    )
+                )
+            } else {
+                val pSlice = trimBoundaryNewlinesKeepingSpans(
+                    sliceParagraphKeepingSpans(updatedSource, pastedStart + part.startIndex, pastedStart + part.endIndex)
+                )
+                if (pSlice.text.isNotBlank()) replacement.add(pSlice)
+            }
+        }
+
+        if (eqCount == 0) return false
+        val after = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(updatedSource, pastedEnd, newFullText.length))
+        val focusTarget = if (after.text.isNotBlank()) after else DocBlock.Paragraph(text = "")
+        replacement.add(focusTarget)
+
+        val docBefore = _uiState.value.document
+        pushUndoSnapshot(docBefore, force = true)
+        val updatedDoc = docBefore.copy(
+            blocks = docBefore.blocks.flatMap { b ->
+                if (b.id == existing.id) replacement else listOf(b)
+            }
+        )
+        val nextSlices = paginateBlocks(
+            blocks = updatedDoc.blocks,
+            setup = updatedDoc.pageSetup,
+            footnoteCount = updatedDoc.footnotes.size,
+            context = getApplication(),
+        )
+        val targetIdx = updatedDoc.blocks.indexOfFirst { it.id == focusTarget.id }
+        val targetPage = if (targetIdx >= 0) findPageForParagraphCursor(nextSlices, focusTarget.id, targetIdx, 0) else null
+
+        _uiState.update {
+            it.copy(
+                document = updatedDoc,
+                activeBlockId = focusTarget.id,
+                focusBlockId = focusTarget.id,
+                activeParagraph = focusTarget,
+                activeSelection = TextRange.Zero,
+                activePdfPageIndex = targetPage ?: it.activePdfPageIndex,
+                detectedMathSuggestion = null,
+                statusMessage = if (eqCount == 1) "Equation extracted cleanly • Undo for raw text" else "Extracted $eqCount equations • Undo for raw text",
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
+        scheduleBackgroundStatsAndSave(updatedDoc)
+        return true
+    }
+
+    private fun extractEmbeddedLatexFromParagraph(blockId: String): Int {
+        val doc = _uiState.value.document
+        val p = doc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph ?: return 0
+        if (p.locked || p.text.isBlank()) return 0
+        val parts = MathAutoDetector.splitEmbeddedLatexBlocks(p.text)
+        val validCount = parts.count { it.isMath && validateLatexSyntax(it.text) == null }
+        if (validCount == 0) return 0
+
+        val replacement = mutableListOf<DocBlock>()
+        var firstCreated = true
+        for (part in parts) {
+            if (part.isMath && validateLatexSyntax(part.text) == null) {
+                replacement.add(
+                    DocBlock.Equation(
+                        formula = part.text,
+                        label = part.caption,
+                        boxStyle = EquationBoxStyle.NONE,
+                        align = EquationAlign.CENTER,
+                        scale = 1.0f,
+                        autoWrap = true,
+                    )
+                )
+            } else {
+                val id = if (firstCreated) p.id else UUID.randomUUID().toString()
+                val sliced = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(p, part.startIndex, part.endIndex, newId = id))
+                if (sliced.text.isNotBlank()) {
+                    replacement.add(sliced)
+                    firstCreated = false
+                }
+            }
+        }
+        if (replacement.isEmpty()) return 0
+        val focusP = replacement.filterIsInstance<DocBlock.Paragraph>().lastOrNull()
+        updateDocument(forceUndo = true) { d ->
+            d.copy(blocks = d.blocks.flatMap { if (it.id == blockId) replacement else listOf(it) })
+        }
+        _uiState.update {
+            it.copy(
+                activeBlockId = focusP?.id ?: replacement.last().id,
+                activeParagraph = focusP,
+                activeSelection = TextRange.Zero,
+                detectedMathSuggestion = null,
+                statusMessage = "Extracted $validCount clean equation(s)",
+            )
+        }
+        return validCount
+    }
+
+    fun acceptDetectedMathSuggestion() {
+        val sug = _uiState.value.detectedMathSuggestion ?: return
+        if (sug.isEmbeddedExtract) {
+            extractEmbeddedLatexFromParagraph(sug.blockId)
+        } else {
+            convertParagraphToEquation(sug.blockId, sug.match, addBlankAfter = true, message = "Converted to clean equation")
+        }
+    }
+
+    fun dismissDetectedMathSuggestion() {
+        val sug = _uiState.value.detectedMathSuggestion ?: return
+        dismissedMathTexts[sug.blockId] = sug.sourceText
+        _uiState.update { it.copy(detectedMathSuggestion = null) }
+    }
+
+    fun convertAllLatexInDocument() {
+        var convertedCount = 0
+        updateDocument(forceUndo = true) { doc ->
+            val updated = mutableListOf<DocBlock>()
+            for (b in doc.blocks) {
+                if (b is DocBlock.Paragraph && b.text.isNotBlank() && !b.locked) {
+                    val parts = MathAutoDetector.splitEmbeddedLatexBlocks(b.text)
+                    val validMath = parts.count { it.isMath && validateLatexSyntax(it.text) == null }
+                    if (validMath > 0) {
+                        var reusedId = false
+                        for (part in parts) {
+                            if (part.isMath && validateLatexSyntax(part.text) == null) {
+                                convertedCount++
+                                updated.add(
+                                    DocBlock.Equation(
+                                        formula = part.text,
+                                        label = part.caption,
+                                        boxStyle = EquationBoxStyle.NONE,
+                                        align = EquationAlign.CENTER,
+                                        scale = 1.0f,
+                                        autoWrap = true,
+                                    )
+                                )
+                            } else {
+                                val id = if (!reusedId) { reusedId = true; b.id } else UUID.randomUUID().toString()
+                                val sliced = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(b, part.startIndex, part.endIndex, newId = id))
+                                if (sliced.text.isNotBlank()) updated.add(sliced)
+                            }
+                        }
+                    } else {
+                        val m = MathAutoDetector.detectEquation(b.text, strictForAutoEnter = true)
+                        if (m != null && m.isStrongLatex && validateLatexSyntax(m.formula) == null) {
+                            convertedCount++
+                            updated.add(
+                                DocBlock.Equation(
+                                    formula = m.formula,
+                                    label = m.caption,
+                                    boxStyle = EquationBoxStyle.NONE,
+                                    align = EquationAlign.CENTER,
+                                    autoWrap = true,
+                                )
+                            )
+                        } else updated.add(b)
+                    }
+                } else updated.add(b)
+            }
+            doc.copy(blocks = updated)
+        }
+        _uiState.update {
+            it.copy(
+                detectedMathSuggestion = null,
+                statusMessage = if (convertedCount > 0) "Extracted $convertedCount LaTeX equation(s)" else "No raw LaTeX found",
+            )
+        }
+    }
+
     fun insertEquation(formula: String, label: String) {
-        insertBlockAfterActive(DocBlock.Equation(formula = formula.ifBlank { "E = mc²" }, label = label))
+        insertEquationBlock(DocBlock.Equation(formula = formula.ifBlank { "E = mc^2" }, label = label))
+    }
+
+    fun insertEquationBlock(block: DocBlock.Equation) {
+        val withSafe = block.copy(formula = block.formula.ifBlank { "E = mc^2" })
+        insertBlockAfterActive(withSafe)
     }
 
     fun updateEquation(blockId: String, formula: String, label: String) {
@@ -1480,6 +1899,99 @@ class EditorViewModel(
             doc.copy(blocks = doc.blocks.map { b ->
                 if (b.id == blockId && b is DocBlock.Equation) b.copy(formula = formula, label = label) else b
             })
+        }
+    }
+
+    fun updateEquationBlock(updated: DocBlock.Equation) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == updated.id && b is DocBlock.Equation) updated else b
+            })
+        }
+    }
+
+    fun duplicateEquation(blockId: String) {
+        val src = _uiState.value.document.blocks.firstOrNull { it.id == blockId } as? DocBlock.Equation ?: return
+        insertBlockAfterActive(src.copy(id = UUID.randomUUID().toString()))
+    }
+
+    fun insertFloatingEquation(
+        formula: String,
+        inkArgb: Int? = null,
+        boxStyle: EquationBoxStyle = EquationBoxStyle.NONE,
+    ) {
+        val pageIdx = _uiState.value.activePdfPageIndex.coerceAtLeast(0)
+        val fill = when (boxStyle) {
+            EquationBoxStyle.SOFT_CARD -> 0x102B579A
+            EquationBoxStyle.HIGHLIGHT_TINT -> 0x1C2B579A
+            else -> 0x00000000
+        }
+        val strokeW = when (boxStyle) {
+            EquationBoxStyle.THIN_BORDER, EquationBoxStyle.HIGHLIGHT_TINT -> 1f
+            else -> 0f
+        }
+        val item = PageOverlayItem(
+            pageIndex = pageIdx,
+            kind = OverlayKind.EQUATION,
+            xFrac = 0.16f,
+            yFrac = 0.24f,
+            wFrac = 0.68f,
+            hFrac = 0.12f,
+            text = formula.ifBlank { "E = mc^2" },
+            fillArgb = fill,
+            strokeArgb = 0x802B579A.toInt(),
+            strokeWidthDp = strokeW,
+            textColorArgb = inkArgb ?: 0xFF1F242D.toInt(),
+            zIndex = (_uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1,
+        )
+        updateDocument(forceUndo = true) { doc -> doc.copy(overlays = doc.overlays + item) }
+        _uiState.update { it.copy(activeBlockId = null, selectedOverlayId = item.id, statusMessage = "Drag, resize, or rotate equation on page") }
+    }
+
+    fun floatEquationBlock(blockId: String) {
+        val src = _uiState.value.document.blocks.firstOrNull { it.id == blockId } as? DocBlock.Equation ?: return
+        val fullFormula = if (src.label.isNotBlank()) "${src.label}\n${src.formula}" else src.formula
+        deleteBlock(blockId)
+        insertFloatingEquation(fullFormula, src.inkColorArgb, src.boxStyle)
+    }
+
+    fun pinEquationOverlayToFlow(overlayId: String) {
+        val ov = _uiState.value.document.overlays.firstOrNull { it.id == overlayId && it.kind == OverlayKind.EQUATION } ?: return
+        val boxStyle = when {
+            ov.strokeWidthDp > 0.2f && (ov.fillArgb ushr 24) > 0 -> EquationBoxStyle.HIGHLIGHT_TINT
+            ov.strokeWidthDp > 0.2f -> EquationBoxStyle.THIN_BORDER
+            (ov.fillArgb ushr 24) > 0 -> EquationBoxStyle.SOFT_CARD
+            else -> EquationBoxStyle.NONE
+        }
+        deleteOverlay(overlayId)
+        val eq = DocBlock.Equation(
+            formula = ov.text.ifBlank { "E = mc^2" },
+            boxStyle = boxStyle,
+            align = EquationAlign.CENTER,
+            inkColorArgb = ov.textColorArgb,
+            autoWrap = true,
+        )
+        insertEquationBlock(eq)
+        _uiState.update { it.copy(selectedOverlayId = null, statusMessage = "Equation pinned back into text flow") }
+    }
+
+    fun exportEquationPng(block: DocBlock.Equation, onReady: (java.io.File) -> Unit) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = renderEquationToPngFile(
+                context = ctx,
+                formula = block.formula,
+                label = block.label,
+                inkColor = block.inkColorArgb ?: 0xFF1F242D.toInt(),
+                boxStyle = block.boxStyle,
+                align = block.align,
+                scale = block.scale,
+                transparentBackground = true,
+            )
+            withContext(Dispatchers.Main) {
+                if (file != null) onReady(file)
+                else _uiState.update { it.copy(statusMessage = "Could not render equation image") }
+            }
         }
     }
 
@@ -1526,19 +2038,141 @@ class EditorViewModel(
     }
 
     private fun insertBlockAfterActive(block: DocBlock) {
-        val activeId = _uiState.value.activeBlockId
-        val trailingParagraph = if (block !is DocBlock.Paragraph) DocBlock.Paragraph() else null
+        val stateNow = _uiState.value
+        val docNow = stateNow.document
+        val activeId = stateNow.activeBlockId
+        val sel = stateNow.activeSelection
+
+        var targetIdx = if (activeId != null) docNow.blocks.indexOfFirst { it.id == activeId } else -1
+        var splitCursor: Int? = null
+        if (targetIdx >= 0) {
+            val tgt = docNow.blocks[targetIdx]
+            if (tgt is DocBlock.Paragraph && tgt.text.isNotEmpty()) {
+                splitCursor = maxOf(sel.start, sel.end).coerceIn(0, tgt.text.length)
+            }
+        } else {
+            val pages = paginateBlocks(
+                blocks = docNow.blocks,
+                setup = docNow.pageSetup,
+                footnoteCount = docNow.footnotes.size,
+                context = getApplication(),
+            )
+            val viewedPageIdx = stateNow.activePdfPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+            val lastFrag = pages.getOrNull(viewedPageIdx)?.fragments?.lastOrNull()
+            if (lastFrag != null) {
+                val fragBlockIdx = when (lastFrag) {
+                    is PageFragment.WholeBlock -> lastFrag.blockIndex
+                    is PageFragment.ParagraphSlice -> lastFrag.blockIndex
+                }
+                targetIdx = fragBlockIdx.coerceIn(0, docNow.blocks.lastIndex)
+                if (lastFrag is PageFragment.ParagraphSlice) {
+                    val p = docNow.blocks.getOrNull(targetIdx) as? DocBlock.Paragraph
+                    if (p != null && lastFrag.endChar < p.text.length) {
+                        splitCursor = lastFrag.endChar.coerceIn(0, p.text.length)
+                    }
+                }
+            } else {
+                targetIdx = docNow.blocks.lastIndex
+            }
+        }
+
+        var nextActiveBlock: DocBlock = block
+        var focusParagraphId: String? = if (block is DocBlock.Paragraph) block.id else null
+
         updateDocument(forceUndo = true) { doc ->
             val list = doc.blocks.toMutableList()
-            val idx = list.indexOfFirst { it.id == activeId }.let { if (it == -1) list.lastIndex else it }
-            list.add(idx + 1, block)
-            if (trailingParagraph != null) list.add(idx + 2, trailingParagraph)
+            val idx = targetIdx.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+            if (list.isEmpty()) {
+                list.add(block)
+                if (block !is DocBlock.Paragraph) {
+                    val tp = DocBlock.Paragraph()
+                    list.add(tp)
+                    nextActiveBlock = tp
+                }
+                return@updateDocument doc.copy(blocks = list)
+            }
+
+            val target = list[idx]
+            val cursor = splitCursor
+            if (target is DocBlock.Paragraph && cursor != null && target.text.isNotEmpty()) {
+                when {
+                    cursor == 0 -> {
+                        list.add(idx, block)
+                        if (block is DocBlock.Paragraph) {
+                            nextActiveBlock = block
+                            focusParagraphId = block.id
+                        } else {
+                            nextActiveBlock = target
+                        }
+                    }
+                    cursor in 1 until target.text.length -> {
+                        val (leftSpans, rightSpans) = RichTextHelper.splitSpans(target.spans, cursor, target.text.length)
+                        val left = target.copy(text = target.text.substring(0, cursor), spans = leftSpans)
+                        val right = target.copy(
+                            id = UUID.randomUUID().toString(),
+                            text = target.text.substring(cursor),
+                            spans = rightSpans,
+                        )
+                        list[idx] = left
+                        list.add(idx + 1, block)
+                        list.add(idx + 2, right)
+                        if (block is DocBlock.Paragraph) {
+                            nextActiveBlock = block
+                            focusParagraphId = block.id
+                        } else {
+                            nextActiveBlock = right
+                        }
+                    }
+                    else -> {
+                        list.add(idx + 1, block)
+                        if (block !is DocBlock.Paragraph) {
+                            val tp = DocBlock.Paragraph()
+                            list.add(idx + 2, tp)
+                            nextActiveBlock = tp
+                        }
+                    }
+                }
+            } else {
+                list.add(idx + 1, block)
+                if (block !is DocBlock.Paragraph) {
+                    val tp = DocBlock.Paragraph()
+                    list.add(idx + 2, tp)
+                    nextActiveBlock = tp
+                }
+            }
             doc.copy(blocks = list)
         }
-        if (block is DocBlock.Paragraph) {
-            _uiState.update { it.copy(activeBlockId = block.id, focusBlockId = block.id, ribbonExpanded = false) }
-        } else if (trailingParagraph != null) {
-            _uiState.update { it.copy(activeBlockId = trailingParagraph.id, ribbonExpanded = false, selectedOverlayId = null) }
+
+        val updatedDoc = _uiState.value.document
+        val insertedIdx = updatedDoc.blocks.indexOfFirst { it.id == block.id }
+        val landedPage = if (insertedIdx >= 0) {
+            val pages = paginateBlocks(
+                blocks = updatedDoc.blocks,
+                setup = updatedDoc.pageSetup,
+                footnoteCount = updatedDoc.footnotes.size,
+                context = getApplication(),
+            )
+            pages.indexOfFirst { pg ->
+                pg.fragments.any { frag ->
+                    val fi = when (frag) {
+                        is PageFragment.WholeBlock -> frag.blockIndex
+                        is PageFragment.ParagraphSlice -> frag.blockIndex
+                    }
+                    fi == insertedIdx
+                }
+            }.takeIf { it >= 0 }
+        } else null
+
+        _uiState.update {
+            it.copy(
+                activeBlockId = nextActiveBlock.id,
+                activeParagraph = nextActiveBlock as? DocBlock.Paragraph,
+                activeSelection = TextRange.Zero,
+                focusBlockId = focusParagraphId ?: it.focusBlockId,
+                activePdfPageIndex = landedPage ?: it.activePdfPageIndex,
+                ribbonExpanded = false,
+                selectedOverlayId = null,
+            )
         }
     }
 

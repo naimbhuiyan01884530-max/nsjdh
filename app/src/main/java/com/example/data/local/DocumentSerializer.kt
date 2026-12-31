@@ -12,6 +12,8 @@ import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.DocComment
 import com.example.data.model.DocumentMetadata
+import com.example.data.model.EquationAlign
+import com.example.data.model.EquationBoxStyle
 import com.example.data.model.FootnoteItem
 import com.example.data.model.ImageFilterMode
 import com.example.data.model.ImageFrameStyle
@@ -322,6 +324,12 @@ object DocumentSerializer {
         }
         is DocBlock.Equation -> JSONObject().apply {
             put("type", "eq"); put("id", block.id); put("f", block.formula); put("lbl", block.label)
+            if (block.boxStyle != EquationBoxStyle.NONE) put("bx", block.boxStyle.name)
+            if (block.align != EquationAlign.CENTER) put("al", block.align.name)
+            if (block.scale != 1.0f) put("sc", block.scale.toDouble())
+            if (block.inkColorArgb != null) put("ic", block.inkColorArgb)
+            if (block.isCompact) put("cmp", true)
+            if (!block.autoWrap) put("aw", false)
         }
         is DocBlock.CodeBlockQr -> JSONObject().apply {
             put("type", "qr"); put("id", block.id); put("p", block.payload)
@@ -659,7 +667,17 @@ object DocumentSerializer {
             obj.optJSONArray("nodes")?.let { for (i in 0 until it.length()) nodes.add(it.optString(i)) }
             DocBlock.Diagram(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("dt"), DiagramType.PROCESS), obj.optString("title", "Diagram"), nodes.ifEmpty { listOf("Step 1", "Step 2") }, obj.optInt("c", 0xFF2B579A.toInt()))
         }
-        "eq" -> DocBlock.Equation(obj.optString("id", UUID.randomUUID().toString()), obj.optString("f"), obj.optString("lbl"))
+        "eq" -> DocBlock.Equation(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            formula = obj.optString("f"),
+            label = obj.optString("lbl"),
+            boxStyle = enumOrDefault(obj.optString("bx"), EquationBoxStyle.NONE),
+            align = enumOrDefault(obj.optString("al"), EquationAlign.CENTER),
+            scale = obj.optDouble("sc", 1.0).toFloat().coerceIn(0.6f, 2.0f),
+            inkColorArgb = if (obj.has("ic")) obj.optInt("ic") else null,
+            isCompact = obj.optBoolean("cmp", false),
+            autoWrap = obj.optBoolean("aw", true),
+        )
         "qr" -> DocBlock.CodeBlockQr(obj.optString("id", UUID.randomUUID().toString()), obj.optString("p"), obj.optBoolean("isQr", true), obj.optString("cap"))
         "cover" -> DocBlock.CoverPage(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("st"), CoverStyle.MODERN_SLATE), obj.optString("title", "Title"), obj.optString("sub"), obj.optString("auth"), obj.optString("dt"), obj.optInt("c", 0xFF2B579A.toInt()))
         "toc" -> DocBlock.TableOfContents(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Table of Contents"))

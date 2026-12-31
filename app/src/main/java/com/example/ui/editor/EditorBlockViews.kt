@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -323,57 +325,90 @@ fun ParagraphBlockItem(
             )
         }
 
-        BasicTextField(
-            value = tfv,
-            onValueChange = { updated ->
-                val textChanged = updated.text != tfv.text
-                tfv = if (textChanged) {
-                    updated.copy(
-                        annotatedString = RichTextHelper.buildAnnotatedString(
-                            block.copy(
-                                text = updated.text,
-                                spans = RichTextHelper.adjustSpansForTextEdit(block.text, updated.text, block.spans),
-                            ),
-                            matches,
-                            activeMatch,
-                            primary,
-                        )
-                    )
-                } else updated
-                if (textChanged) onTextChange(updated.text, updated.selection)
-                else onFocused(updated.selection)
-            },
-            textStyle = textStyle,
-            readOnly = block.locked || readOnlyDoc,
-            cursorBrush = SolidColor(if (block.locked || readOnlyDoc) Color.Transparent else primary),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier
-                .weight(1f)
-                .focusRequester(focusRequester)
-                .onFocusChanged { fs -> if (fs.isFocused) onFocused(tfv.selection) }
-                .onPreviewKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyDown &&
-                        ev.key == Key.Backspace &&
-                        tfv.selection.start == 0 &&
-                        tfv.selection.end == 0 &&
-                        (!isFirstBlock || block.listType != ListType.NONE)
-                    ) {
-                        onMergeWithPrevious()
-                        true
-                    } else false
-                },
-            decorationBox = { inner ->
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (block.text.isEmpty() && isFirstBlock && block.kind == ParagraphKind.NORMAL) {
-                        Text(
-                            text = "Type here…",
-                            style = textStyle.copy(color = mutedInkColor.copy(alpha = 0.48f)),
-                        )
+        val hasInlineMath = remember(block.text) { com.example.data.util.MathAutoDetector.hasInlineMath(block.text) }
+        if (!isActive && hasInlineMath) {
+            @OptIn(ExperimentalLayoutApi::class)
+            val inlineSegs = remember(block.text) { com.example.data.util.MathAutoDetector.splitInlineMathSegments(block.text) }
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onFocused(TextRange(block.text.length)) },
+                itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                inlineSegs.forEach { seg ->
+                    when (seg) {
+                        is com.example.data.util.InlineMathSegment.Plain -> {
+                            Text(text = seg.text, style = textStyle)
+                        }
+                        is com.example.data.util.InlineMathSegment.MathExpr -> {
+                            MathEquationView(
+                                formula = seg.latex,
+                                color = inkColor,
+                                fontSizeSp = (baseSize * 1.04f).coerceIn(11f, 28f),
+                                align = com.example.data.model.EquationAlign.LEFT,
+                                autoWrap = false,
+                                maxWidthDp = 280f,
+                                wrapContentWidth = true,
+                            )
+                        }
                     }
-                    inner()
                 }
-            },
-        )
+            }
+        } else {
+            BasicTextField(
+                value = tfv,
+                onValueChange = { updated ->
+                    val textChanged = updated.text != tfv.text
+                    tfv = if (textChanged) {
+                        updated.copy(
+                            annotatedString = RichTextHelper.buildAnnotatedString(
+                                block.copy(
+                                    text = updated.text,
+                                    spans = RichTextHelper.adjustSpansForTextEdit(block.text, updated.text, block.spans),
+                                ),
+                                matches,
+                                activeMatch,
+                                primary,
+                            )
+                        )
+                    } else updated
+                    if (textChanged) onTextChange(updated.text, updated.selection)
+                    else onFocused(updated.selection)
+                },
+                textStyle = textStyle,
+                readOnly = block.locked || readOnlyDoc,
+                cursorBrush = SolidColor(if (block.locked || readOnlyDoc) Color.Transparent else primary),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { fs -> if (fs.isFocused) onFocused(tfv.selection) }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown &&
+                            ev.key == Key.Backspace &&
+                            tfv.selection.start == 0 &&
+                            tfv.selection.end == 0 &&
+                            (!isFirstBlock || block.listType != ListType.NONE)
+                        ) {
+                            onMergeWithPrevious()
+                            true
+                        } else false
+                    },
+                decorationBox = { inner ->
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (block.text.isEmpty() && isFirstBlock && block.kind == ParagraphKind.NORMAL) {
+                            Text(
+                                text = "Type here…",
+                                style = textStyle.copy(color = mutedInkColor.copy(alpha = 0.48f)),
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+        }
         if (showFormattingMarks) {
             Text(
                 text = "¶",

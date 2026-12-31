@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +57,8 @@ import com.example.data.model.CitationStyle
 import com.example.data.model.CoverStyle
 import com.example.data.model.DiagramType
 import com.example.data.model.DocBlock
+import com.example.data.model.EquationAlign
+import com.example.data.model.EquationBoxStyle
 import com.example.data.model.ParagraphKind
 import com.example.data.util.BarcodeQrEngine
 import com.example.ui.theme.ChartPaletteColors
@@ -283,33 +286,95 @@ fun EquationBlockItem(
     inkColor: Color,
     mutedInkColor: Color,
     onSelect: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onDoubleTapEdit: () -> Unit = {},
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = primary.copy(alpha = 0.06f),
+    val effectiveInk = block.inkColorArgb?.let { Color(it) } ?: inkColor
+    val baseSp = (if (block.isCompact) 14.5f else 17.5f) * block.scale.coerceIn(0.6f, 2.0f)
+    val horizAlign = when (block.align) {
+        EquationAlign.LEFT -> Alignment.Start
+        EquationAlign.CENTER -> Alignment.CenterHorizontally
+        EquationAlign.RIGHT -> Alignment.End
+    }
+    val rowArrangement = when (block.align) {
+        EquationAlign.LEFT -> Arrangement.Start
+        EquationAlign.CENTER -> Arrangement.Center
+        EquationAlign.RIGHT -> Arrangement.End
+    }
+    val hasBox = block.boxStyle != EquationBoxStyle.NONE
+    val outerPadV = if (block.isCompact) 2.dp else 5.dp
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) primary else primary.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onSelect),
+            .padding(vertical = outerPadV),
     ) {
-        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            MathEquationView(
-                formula = block.formula,
-                color = inkColor,
-                fontSizeSp = 17.5f,
-                centerHorizontally = !block.formula.contains('\n'),
-                modifier = Modifier.weight(1f),
-            )
-            if (block.label.isNotBlank()) {
-                Text(block.label, fontSize = 12.sp, color = mutedInkColor, modifier = Modifier.padding(start = 8.dp))
-            }
-            if (isActive) {
-                IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "Edit equation", modifier = Modifier.size(18.dp)) }
-                IconButton(onClick = onDelete) { Icon(Icons.Outlined.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
+        val innerMaxW = (maxWidth.value - if (hasBox) 24f else 8f).coerceAtLeast(120f)
+        val boxMod = when (block.boxStyle) {
+            EquationBoxStyle.NONE -> Modifier
+            EquationBoxStyle.SOFT_CARD -> Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(primary.copy(alpha = 0.06f))
+            EquationBoxStyle.THIN_BORDER -> Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .border(0.9.dp, primary.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
+            EquationBoxStyle.HIGHLIGHT_TINT -> Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(primary.copy(alpha = 0.11f))
+                .border(0.8.dp, primary.copy(alpha = 0.34f), RoundedCornerShape(8.dp))
+            EquationBoxStyle.LEFT_ACCENT -> Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(primary.copy(alpha = 0.05f))
+        }
+        val activeRing = if (isActive) {
+            Modifier.border(1.2.dp, primary.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+        } else Modifier
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = rowArrangement,
+        ) {
+            Box(
+                modifier = Modifier
+                    .then(boxMod)
+                    .then(activeRing)
+                    .clickable(onClick = onSelect)
+                    .padding(
+                        horizontal = if (hasBox) 12.dp else if (isActive) 6.dp else 2.dp,
+                        vertical = if (hasBox) (if (block.isCompact) 6.dp else 10.dp) else if (isActive) 4.dp else 1.dp,
+                    ),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (block.boxStyle == EquationBoxStyle.LEFT_ACCENT) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(primary),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Column(horizontalAlignment = horizAlign) {
+                        if (block.label.isNotBlank()) {
+                            Text(
+                                text = block.label,
+                                fontSize = (12.5f * block.scale.coerceIn(0.8f, 1.3f)).sp,
+                                color = mutedInkColor,
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            )
+                        }
+                        MathEquationView(
+                            formula = block.formula,
+                            color = effectiveInk,
+                            fontSizeSp = baseSp,
+                            align = block.align,
+                            autoWrap = block.autoWrap,
+                            maxWidthDp = innerMaxW,
+                            wrapContentWidth = true,
+                        )
+                    }
+                }
             }
         }
     }

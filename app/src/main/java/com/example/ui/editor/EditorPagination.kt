@@ -549,10 +549,21 @@ private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pa
     is DocBlock.Chart -> 185f
     is DocBlock.Diagram -> 130f
     is DocBlock.Equation -> {
-        val nl = block.formula.count { it == '\n' } + 1
-        val hasTall = block.formula.contains("\\frac") || block.formula.contains("\\sum") ||
-            block.formula.contains("\\int") || block.formula.contains("\\mat")
-        max(52f, nl * 28f + if (hasTall) 26f else 18f)
+        val basePt = (if (block.isCompact) 14.5f else 17.5f) * block.scale.coerceIn(0.6f, 2.0f)
+        val hasBox = block.boxStyle != com.example.data.model.EquationBoxStyle.NONE
+        val boxPadX = if (hasBox) 24f else 4f
+        val boxPadY = if (hasBox) (if (block.isCompact) 14f else 22f) else (if (block.isCompact) 6f else 12f)
+        val captionH = if (block.label.isNotBlank()) 18f else 0f
+        val availW = (fullW - boxPadX).coerceAtLeast(80f)
+        val measuredH = if (context != null) {
+            measureMathEquationHeightPx(context, block.formula, availW, basePt, 0xFF1F242D.toInt(), block.autoWrap)
+        } else {
+            val nl = block.formula.count { it == '\n' } + 1
+            val hasTall = block.formula.contains("\\frac") || block.formula.contains("\\sum") ||
+                block.formula.contains("\\int") || block.formula.contains("\\begin") || block.formula.contains("\\mat")
+            max(28f, nl * (basePt * 1.65f) + if (hasTall) 18f else 8f)
+        }
+        (measuredH + boxPadY + captionH).coerceAtLeast(28f)
     }
     is DocBlock.CodeBlockQr -> if (block.isQr) 118f else 84f
     is DocBlock.CoverPage -> pageCap

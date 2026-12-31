@@ -549,29 +549,64 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.Equation -> {
-                    val labelReserve = if (block.label.isNotBlank()) 42f else 16f
-                    val innerMaxW = (fullContentW - 24f - labelReserve).coerceAtLeast(80f)
-                    val eqContentH = com.example.ui.editor.measureMathEquationHeightPx(context, block.formula, innerMaxW, 13.5f, defaultInk)
-                    val eh = (eqContentH + 22f).coerceAtLeast(46f)
+                    val eqInk = block.inkColorArgb ?: defaultInk
+                    val eqFontPt = (if (block.isCompact) 11.5f else 13.5f) * block.scale.coerceIn(0.6f, 2.0f)
+                    val hasBox = block.boxStyle != com.example.data.model.EquationBoxStyle.NONE
+                    val padX = if (hasBox) 11f else 2f
+                    val padY = if (hasBox) (if (block.isCompact) 6f else 9f) else (if (block.isCompact) 2f else 5f)
+                    val captionH = if (block.label.isNotBlank()) (eqFontPt * 1.15f) else 0f
+                    val innerMaxW = (fullContentW - padX * 2f).coerceAtLeast(80f)
+                    val (eqW, eqContentH) = com.example.ui.editor.measureMathEquationSizePx(
+                        context = context,
+                        formula = block.formula,
+                        maxWidthPx = innerMaxW,
+                        baseFontPx = eqFontPt,
+                        inkColor = eqInk,
+                        autoWrap = block.autoWrap,
+                    )
+                    val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = mutedInk
+                        textSize = (eqFontPt * 0.78f).coerceIn(8.5f, 13f)
+                        typeface = com.example.ui.theme.resolveBengaliTypeface(context, "Noto Serif Bengali", bold = false, italic = false)
+                    }
+                    val captionW = if (block.label.isNotBlank()) captionPaint.measureText(block.label) else 0f
+                    val tightW = (maxOf(eqW, captionW) + padX * 2f).coerceAtMost(fullContentW)
+                    val eh = (eqContentH + captionH + padY * 2f).coerceAtLeast(eqFontPt * 1.7f)
                     if (y + eh > bottomLimit) newPage()
-                    val r = RectF(mLeft, y, mLeft + fullContentW, y + eh)
-                    canvas.drawRoundRect(r, 8f, 8f, Paint().apply { color = Color.argb(18, 43, 87, 154) })
+
+                    val boxLeft = when (block.align) {
+                        com.example.data.model.EquationAlign.LEFT -> mLeft
+                        com.example.data.model.EquationAlign.CENTER -> mLeft + (fullContentW - tightW) / 2f
+                        com.example.data.model.EquationAlign.RIGHT -> mLeft + fullContentW - tightW
+                    }
+                    val r = RectF(boxLeft, y, boxLeft + tightW, y + eh)
+                    if (hasBox) {
+                        com.example.ui.editor.drawEquationBoxDecoration(canvas, r, block.boxStyle)
+                    }
+                    val leftAccentShift = if (block.boxStyle == com.example.data.model.EquationBoxStyle.LEFT_ACCENT) 6f else 0f
+                    var drawY = r.top + padY
+                    if (block.label.isNotBlank()) {
+                        val capX = when (block.align) {
+                            com.example.data.model.EquationAlign.LEFT -> r.left + padX + leftAccentShift
+                            com.example.data.model.EquationAlign.CENTER -> r.centerX() - captionW / 2f
+                            com.example.data.model.EquationAlign.RIGHT -> r.right - padX - captionW
+                        }
+                        canvas.drawText(block.label, capX, drawY + captionPaint.textSize * 0.85f, captionPaint)
+                        drawY += captionH
+                    }
                     com.example.ui.editor.drawMathEquationOnCanvas(
                         context = context,
                         canvas = canvas,
                         formula = block.formula,
-                        leftX = r.left + 12f,
-                        topY = r.top + (eh - eqContentH) / 2f,
-                        maxWidthPx = innerMaxW,
-                        inkColor = defaultInk,
-                        baseFontPx = 13.5f,
-                        centerHorizontally = !block.formula.contains('\n'),
+                        leftX = r.left + padX + leftAccentShift,
+                        topY = drawY,
+                        maxWidthPx = (tightW - padX * 2f - leftAccentShift).coerceAtLeast(40f),
+                        inkColor = eqInk,
+                        baseFontPx = eqFontPt,
+                        align = block.align,
+                        autoWrap = block.autoWrap,
                     )
-                    if (block.label.isNotBlank()) {
-                        val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 10f; textAlign = Paint.Align.RIGHT }
-                        canvas.drawText(block.label, r.right - 10f, r.centerY() + 4f, lp)
-                    }
-                    y += eh + 10f
+                    y += eh + if (block.isCompact) 4f else 9f
                 }
 
                 is DocBlock.CodeBlockQr -> {

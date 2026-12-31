@@ -21,6 +21,7 @@ data class AppPreferences(
     val defaultPageSize: PageSizePreset = PageSizePreset.A4,
     val defaultViewMode: EditorViewMode = EditorViewMode.PRINT,
     val autoSaveEnabled: Boolean = true,
+    val equationModeEnabled: Boolean = false,
 )
 
 class PreferencesManager(private val context: Context) {
@@ -31,6 +32,7 @@ class PreferencesManager(private val context: Context) {
         val DEFAULT_PAGE_SIZE = stringPreferencesKey("default_page_size")
         val DEFAULT_VIEW_MODE = stringPreferencesKey("default_view_mode")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
+        val EQUATION_MODE = booleanPreferencesKey("equation_mode")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.wordDocDataStore.data.map { prefs ->
@@ -45,6 +47,7 @@ class PreferencesManager(private val context: Context) {
             defaultViewMode = prefs[Keys.DEFAULT_VIEW_MODE]?.let { runCatching { EditorViewMode.valueOf(it) }.getOrNull() }
                 ?: EditorViewMode.PRINT,
             autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
+            equationModeEnabled = prefs[Keys.EQUATION_MODE] ?: false,
         )
     }
 
@@ -70,5 +73,9 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setAutoSave(enabled: Boolean) {
         context.wordDocDataStore.edit { it[Keys.AUTO_SAVE] = enabled }
+    }
+
+    suspend fun setEquationModeEnabled(enabled: Boolean) {
+        context.wordDocDataStore.edit { it[Keys.EQUATION_MODE] = enabled }
     }
 }

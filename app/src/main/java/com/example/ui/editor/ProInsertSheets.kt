@@ -164,7 +164,7 @@ fun EquationBuilderDialog(
             )
         )
     }
-    var label by remember { mutableStateOf(initial?.label ?: "(1)") }
+    var label by remember { mutableStateOf(initial?.label ?: "") }
     var fracNum by remember { mutableStateOf("") }
     var fracDen by remember { mutableStateOf("") }
     var showFracHelper by remember { mutableStateOf(false) }

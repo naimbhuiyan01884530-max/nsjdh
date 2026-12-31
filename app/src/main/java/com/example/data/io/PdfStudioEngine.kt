@@ -468,6 +468,29 @@ object PdfStudioEngine {
                     }
                     canvas.drawText(o.text.ifBlank { "WordArt" }, rect.centerX(), rect.centerY() + tp.textSize * 0.34f, tp)
                 }
+                OverlayKind.EQUATION -> {
+                    if (fillPaint.alpha > 0) canvas.drawRoundRect(rect, 8f, 8f, fillPaint)
+                    if (o.strokeWidthDp > 0.2f && (o.strokeArgb ushr 24) > 0) {
+                        canvas.drawRoundRect(rect, 8f, 8f, strokePaint)
+                    }
+                    val fontPt = (13.5f * (o.wFrac / 0.55f).coerceIn(0.65f, 1.4f))
+                    val innerW = (rect.width() - 8f).coerceAtLeast(30f)
+                    val eqH = com.example.ui.editor.measureMathEquationHeightPx(
+                        context, o.text.ifBlank { "E = mc^2" }, innerW, fontPt, o.textColorArgb, autoWrap = true
+                    )
+                    com.example.ui.editor.drawMathEquationOnCanvas(
+                        context = context,
+                        canvas = canvas,
+                        formula = o.text.ifBlank { "E = mc^2" },
+                        leftX = rect.left + 4f,
+                        topY = rect.top + ((rect.height() - eqH) / 2f).coerceAtLeast(2f),
+                        maxWidthPx = innerW,
+                        inkColor = o.textColorArgb,
+                        baseFontPx = fontPt,
+                        align = com.example.data.model.EquationAlign.CENTER,
+                        autoWrap = true,
+                    )
+                }
                 OverlayKind.STICKER -> {
                     val bg = if ((o.fillArgb ushr 24) > 0) o.fillArgb else Color.argb(45, Color.red(o.strokeArgb), Color.green(o.strokeArgb), Color.blue(o.strokeArgb))
                     canvas.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg; this.alpha = minOf(alpha, Color.alpha(bg)) })
