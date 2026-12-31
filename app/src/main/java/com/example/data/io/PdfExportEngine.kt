@@ -263,7 +263,10 @@ object PdfExportEngine {
                 val divY = bottomLimit + 6f
                 val fy = bottomLimit + PageLayoutSpec.FOOTER_RESERVE_PT - 4f
                 c.drawLine(effLeft, divY, pageW - effRight, divY, dividerPaint)
-                if (ftrText.isNotBlank()) c.drawText(ftrText, effLeft, fy, fp)
+                if (ftrText.isNotBlank()) {
+                    val ftrX = if (pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) pageW - effRight - fp.measureText(ftrText) else effLeft
+                    c.drawText(ftrText, ftrX, fy, fp)
+                }
                 if (pSetup.showPageNumbers) {
                     val totalDisplay = maxOf(totalPages, pNum)
                     val label = when (pSetup.pageNumberFormat) {
@@ -271,7 +274,12 @@ object PdfExportEngine {
                         PageNumberFormat.PAGE_OF_N -> "$pNum / $totalDisplay"
                         PageNumberFormat.ROMAN -> toRoman(pNum).lowercase()
                     }
-                    c.drawText(label, pageW - effRight - fp.measureText(label), fy, fp)
+                    val pgX = when (pSetup.pageNumberAlign) {
+                        com.example.data.model.PageNumberAlign.LEFT -> effLeft
+                        com.example.data.model.PageNumberAlign.CENTER -> (pageW - fp.measureText(label)) / 2f
+                        com.example.data.model.PageNumberAlign.RIGHT -> pageW - effRight - fp.measureText(label)
+                    }
+                    c.drawText(label, pgX, fy, fp)
                 }
             }
         }
@@ -489,7 +497,7 @@ object PdfExportEngine {
                     val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color.parseColor("#374151") else Color.parseColor("#B0B9C6")
                         style = Paint.Style.STROKE
-                        strokeWidth = if (block.borderStyle == TableBorderStyle.OUTER_BOX) 1.0f else 0.7f
+                        strokeWidth = block.borderWidthPt.coerceIn(0.3f, 5f)
                     }
                     block.rows.forEachIndexed { rIdx, row ->
                         val isHdr = block.hasHeaderRow && rIdx == 0
@@ -509,7 +517,7 @@ object PdfExportEngine {
                                 .setAlignment(align)
                                 .build()
                         }
-                        val rh = (layouts.maxOfOrNull { it.height } ?: 14) + pad * 2f
+                        val rh = maxOf((layouts.maxOfOrNull { it.height } ?: 14) + pad * 2f, block.rowHeightDp)
                         if (y + rh > bottomLimit && y > topLimit + 4f) startPdfPage()
                         layouts.forEachIndexed { cIdx, sl ->
                             val cell = row[cIdx]
@@ -551,7 +559,7 @@ object PdfExportEngine {
                         val figNum = figureByIndex[blockIdx] ?: 1
                         val bmp = ScanFilterHelper.applyFilterAndRotation(raw, block.filterMode, block.rotationDeg)
                         val aspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.2f, 5f)
-                        val maxW = currentFullContentW * block.widthFraction.coerceIn(0.25f, 1.0f)
+                        val maxW = currentFullContentW * block.widthFraction.coerceIn(0.18f, 1.0f)
                         val maxH = (pageCap * 0.62f).coerceAtLeast(120f)
                         val dh = (maxW / aspect).coerceAtMost(maxH)
                         val dw = dh * aspect
@@ -560,30 +568,38 @@ object PdfExportEngine {
                             DocAlign.LEFT -> currentPageLeft
                             DocAlign.RIGHT -> pageW - currentPageRight - dw
                             else -> currentPageLeft + (currentFullContentW - dw) / 2f
-                        }
-                        val imgRect = RectF(lx, y, lx + dw, y + dh)
+                        } + block.offsetXDp
+                        val ly = y + block.offsetYDp
+                        val imgRect = RectF(lx, ly, lx + dw, ly + dh)
                         when (block.frameStyle) {
                             ImageFrameStyle.POLAROID -> {
-                                canvas.drawRoundRect(RectF(lx - 6f, y - 6f, lx + dw + 6f, y + dh + 22f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setShadowLayer(5f, 0f, 2f, Color.argb(45, 0, 0, 0)) })
-                                canvas.drawRoundRect(RectF(lx - 6f, y - 6f, lx + dw + 6f, y + dh + 22f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0"); style = Paint.Style.STROKE; strokeWidth = 0.8f })
+                                canvas.drawRoundRect(RectF(lx - 6f, ly - 6f, lx + dw + 6f, ly + dh + 22f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setShadowLayer(5f, 0f, 2f, Color.argb(45, 0, 0, 0)) })
+                                canvas.drawRoundRect(RectF(lx - 6f, ly - 6f, lx + dw + 6f, ly + dh + 22f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0"); style = Paint.Style.STROKE; strokeWidth = 0.8f })
                             }
                             ImageFrameStyle.SHADOW -> {
-                                canvas.drawRoundRect(RectF(lx + 2f, y + 3f, lx + dw + 3f, y + dh + 4f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(42, 0, 0, 0) })
+                                canvas.drawRoundRect(RectF(lx + 2f, ly + 3f, lx + dw + 3f, ly + dh + 4f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(42, 0, 0, 0) })
                             }
                             ImageFrameStyle.DOUBLE_FRAME -> {
-                                canvas.drawRect(RectF(lx - 4f, y - 4f, lx + dw + 4f, y + dh + 4f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 1.4f })
-                                canvas.drawRect(RectF(lx - 1.5f, y - 1.5f, lx + dw + 1.5f, y + dh + 1.5f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 0.6f })
+                                canvas.drawRect(RectF(lx - 4f, ly - 4f, lx + dw + 4f, ly + dh + 4f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 1.4f })
+                                canvas.drawRect(RectF(lx - 1.5f, ly - 1.5f, lx + dw + 1.5f, ly + dh + 1.5f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); style = Paint.Style.STROKE; strokeWidth = 0.6f })
                             }
                             ImageFrameStyle.NEWSPAPER -> {
-                                canvas.drawRect(RectF(lx - 3f, y - 3f, lx + dw + 3f, y + dh + 3f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1F2937"); style = Paint.Style.STROKE; strokeWidth = 2f })
+                                canvas.drawRect(RectF(lx - 3f, ly - 3f, lx + dw + 3f, ly + dh + 3f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1F2937"); style = Paint.Style.STROKE; strokeWidth = 2f })
                             }
                             ImageFrameStyle.ROUNDED, ImageFrameStyle.NONE -> Unit
                         }
                         canvas.save()
-                        if (block.frameStyle == ImageFrameStyle.ROUNDED) {
-                            val clipPath = Path().apply { addRoundRect(imgRect, 12f, 12f, Path.Direction.CW) }
-                            canvas.clipPath(clipPath)
+                        val maskPath = when (block.maskShape) {
+                            com.example.data.model.OverlayMaskShape.CIRCLE -> Path().apply { addOval(imgRect, Path.Direction.CW) }
+                            com.example.data.model.OverlayMaskShape.PILL -> Path().apply { val r = minOf(imgRect.width(), imgRect.height()) / 2f; addRoundRect(imgRect, r, r, Path.Direction.CW) }
+                            com.example.data.model.OverlayMaskShape.DIAMOND -> Path().apply {
+                                moveTo(imgRect.centerX(), imgRect.top); lineTo(imgRect.right, imgRect.centerY())
+                                lineTo(imgRect.centerX(), imgRect.bottom); lineTo(imgRect.left, imgRect.centerY()); close()
+                            }
+                            com.example.data.model.OverlayMaskShape.ROUNDED -> Path().apply { addRoundRect(imgRect, 14f, 14f, Path.Direction.CW) }
+                            com.example.data.model.OverlayMaskShape.NONE -> if (block.frameStyle == ImageFrameStyle.ROUNDED) Path().apply { addRoundRect(imgRect, 12f, 12f, Path.Direction.CW) } else null
                         }
+                        if (maskPath != null) canvas.clipPath(maskPath)
                         canvas.drawBitmap(bmp, null, imgRect, Paint(Paint.FILTER_BITMAP_FLAG))
                         canvas.restore()
                         if (block.hasBorder && block.frameStyle == ImageFrameStyle.NONE) {
@@ -604,14 +620,20 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.Chart -> {
-                    val ch = 175f
-                    drawChartOnPdf(canvas, RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + ch), block, defaultInk, mutedInk)
+                    val ch = 175f * block.blockScale.coerceIn(0.45f, 1.5f)
+                    val cw = currentFullContentW * block.blockScale.coerceIn(0.45f, 1.0f)
+                    val lx = currentPageLeft + (currentFullContentW - cw) / 2f + block.offsetXDp
+                    val ly = y + block.offsetYDp
+                    drawChartOnPdf(canvas, RectF(lx, ly, lx + cw, ly + ch), block, defaultInk, mutedInk)
                     y += ch + 10f
                 }
 
                 is DocBlock.Diagram -> {
-                    val dh = 120f
-                    drawDiagramOnPdf(canvas, RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + dh), block, defaultInk)
+                    val dh = 120f * block.blockScale.coerceIn(0.45f, 1.5f)
+                    val dw = currentFullContentW * block.blockScale.coerceIn(0.45f, 1.0f)
+                    val lx = currentPageLeft + (currentFullContentW - dw) / 2f + block.offsetXDp
+                    val ly = y + block.offsetYDp
+                    drawDiagramOnPdf(canvas, RectF(lx, ly, lx + dw, ly + dh), block, defaultInk)
                     y += dh + 10f
                 }
 
@@ -619,8 +641,8 @@ object PdfExportEngine {
                     val eqInk = block.inkColorArgb ?: defaultInk
                     val eqFontPt = PageLayoutSpec.equationBaseFontPt(block)
                     val hasBox = block.boxStyle != com.example.data.model.EquationBoxStyle.NONE
-                    val padX = if (hasBox) 12f else 2f
-                    val padY = if (hasBox) (if (block.isCompact) 7f else 11f) else (if (block.isCompact) 3f else 6f)
+                    val padX = when { block.tightPadding -> 2f; hasBox -> 12f; else -> 2f }
+                    val padY = when { block.tightPadding -> 1f; hasBox -> if (block.isCompact) 7f else 11f; else -> if (block.isCompact) 3f else 6f }
                     val captionH = if (block.label.isNotBlank()) 18f else 0f
                     val innerMaxW = (currentFullContentW - padX * 2f).coerceAtLeast(80f)
                     val (eqW, eqContentH) = com.example.ui.editor.measureMathEquationSizePx(
@@ -638,16 +660,24 @@ object PdfExportEngine {
                     }
                     val captionW = if (block.label.isNotBlank()) captionPaint.measureText(block.label) else 0f
                     val tightW = (maxOf(eqW, captionW) + padX * 2f).coerceAtMost(currentFullContentW)
-                    val eh = (eqContentH + captionH + padY * 2f).coerceAtLeast(28f)
+                    val eh = (eqContentH + captionH + padY * 2f).coerceAtLeast(18f)
 
                     val boxLeft = when (block.align) {
                         com.example.data.model.EquationAlign.LEFT -> currentPageLeft
                         com.example.data.model.EquationAlign.CENTER -> currentPageLeft + (currentFullContentW - tightW) / 2f
                         com.example.data.model.EquationAlign.RIGHT -> currentPageLeft + currentFullContentW - tightW
-                    }
-                    val r = RectF(boxLeft, y, boxLeft + tightW, y + eh)
+                    } + block.offsetXDp
+                    val r = RectF(boxLeft, y + block.offsetYDp, boxLeft + tightW, y + block.offsetYDp + eh)
                     if (hasBox) {
-                        com.example.ui.editor.drawEquationBoxDecoration(canvas, r, block.boxStyle)
+                        if (block.boxStyle == com.example.data.model.EquationBoxStyle.THIN_BORDER) {
+                            canvas.drawRoundRect(r, 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.parseColor("#6B2B579A")
+                                style = Paint.Style.STROKE
+                                strokeWidth = block.borderWidthDp.coerceIn(0.3f, 8f)
+                            })
+                        } else {
+                            com.example.ui.editor.drawEquationBoxDecoration(canvas, r, block.boxStyle)
+                        }
                     }
                     val leftAccentShift = if (block.boxStyle == com.example.data.model.EquationBoxStyle.LEFT_ACCENT) 6f else 0f
                     var drawY = r.top + padY
@@ -676,11 +706,13 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.CodeBlockQr -> {
+                    val sc = block.blockScale.coerceIn(0.45f, 1.8f)
                     val bmp = if (block.isQr) BarcodeQrEngine.generateQrBitmap(block.payload, 7) else BarcodeQrEngine.generateCode128Bitmap(block.payload, 110, 2)
-                    val dw = if (block.isQr) 96f else 190f
-                    val dh = if (block.isQr) 96f else 62f
-                    val lx = currentPageLeft + (currentFullContentW - dw) / 2f
-                    canvas.drawBitmap(bmp, null, RectF(lx, y, lx + dw, y + dh), Paint(Paint.FILTER_BITMAP_FLAG))
+                    val dw = (if (block.isQr) 96f else 190f) * sc
+                    val dh = (if (block.isQr) 96f else 62f) * sc
+                    val lx = currentPageLeft + (currentFullContentW - dw) / 2f + block.offsetXDp
+                    val ly = y + block.offsetYDp
+                    canvas.drawBitmap(bmp, null, RectF(lx, ly, lx + dw, ly + dh), Paint(Paint.FILTER_BITMAP_FLAG))
                     bmp.recycle()
                     y += dh + 8f
                     if (block.caption.isNotBlank()) {
@@ -731,8 +763,12 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.WordArt -> {
-                    val wh = 48f
-                    val r = RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + wh)
+                    val sc = block.blockScale.coerceIn(0.45f, 2.2f)
+                    val wh = 48f * sc
+                    val ww = currentFullContentW * sc.coerceAtMost(1f)
+                    val lx = currentPageLeft + (currentFullContentW - ww) / 2f + block.offsetXDp
+                    val ly = y + block.offsetYDp
+                    val r = RectF(lx, ly, lx + ww, ly + wh)
                     val (c1, c2) = when (block.style) {
                         com.example.data.model.WordArtStyle.GRADIENT_BLUE -> 0xFF1E3A8A.toInt() to 0xFF0EA5E9.toInt()
                         com.example.data.model.WordArtStyle.SUNSET -> 0xFFDC2626.toInt() to 0xFFF97316.toInt()

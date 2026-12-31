@@ -85,6 +85,7 @@ fun WordArtBlockItem(
     onSelect: () -> Unit,
     onTextChange: (String) -> Unit,
     onDelete: () -> Unit,
+    onTransform: (offsetXDp: Float, offsetYDp: Float, scale: Float) -> Unit = { _, _, _ -> },
 ) {
     val brush = when (block.style) {
         WordArtStyle.GRADIENT_BLUE -> Brush.horizontalGradient(listOf(Color(0xFF1E3A8A), Color(0xFF2563EB), Color(0xFF0EA5E9)))
@@ -95,39 +96,53 @@ fun WordArtBlockItem(
         WordArtStyle.OUTLINE -> Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
     }
     val textColor = if (block.style == WordArtStyle.OUTLINE) Color(0xFF2B579A) else Color.White
+    val safeScale = block.blockScale.coerceIn(0.45f, 2.2f)
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(brush)
-            .let {
-                when {
-                    block.style == WordArtStyle.OUTLINE -> it.border(2.dp, Color(0xFF2B579A), RoundedCornerShape(10.dp))
-                    isActive -> it.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
-                    else -> it
-                }
-            }
-            .clickable(onClick = onSelect)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+    InlineMovableResizableWrapper(
+        isActive = isActive,
+        offsetXDp = block.offsetXDp,
+        offsetYDp = block.offsetYDp,
+        scaleValue = safeScale,
+        scaleMin = 0.45f,
+        scaleMax = 2.2f,
+        onMoveChange = { ox, oy -> onTransform(ox, oy, safeScale) },
+        onScaleChange = { sc -> onTransform(block.offsetXDp, block.offsetYDp, sc) },
+        onResetTransform = { onTransform(0f, 0f, 1f) },
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
-        BasicTextField(
-            value = block.text,
-            onValueChange = onTextChange,
-            textStyle = TextStyle(
-                fontFamily = resolveFontFamily(block.fontFamily),
-                fontSize = (block.fontSizeSp * zoomScale).coerceIn(14f, 44f).sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = textColor,
-                textAlign = TextAlign.Center,
-            ),
-            cursorBrush = SolidColor(textColor),
-            modifier = Modifier.fillMaxWidth().padding(end = if (isActive) 34.dp else 0.dp),
-        )
-        if (isActive) {
-            IconButton(onClick = onDelete, modifier = Modifier.align(Alignment.CenterEnd)) {
-                Icon(Icons.Outlined.DeleteOutline, "Delete WordArt", tint = if (block.style == WordArtStyle.OUTLINE) MaterialTheme.colorScheme.error else Color.White, modifier = Modifier.size(18.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(safeScale.coerceAtMost(1f))
+                .align(Alignment.Center)
+                .clip(RoundedCornerShape(10.dp))
+                .background(brush)
+                .let {
+                    when {
+                        block.style == WordArtStyle.OUTLINE -> it.border(2.dp, Color(0xFF2B579A), RoundedCornerShape(10.dp))
+                        isActive -> it.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+                        else -> it
+                    }
+                }
+                .clickable(onClick = onSelect)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            BasicTextField(
+                value = block.text,
+                onValueChange = onTextChange,
+                textStyle = TextStyle(
+                    fontFamily = resolveFontFamily(block.fontFamily),
+                    fontSize = (block.fontSizeSp * safeScale * zoomScale).coerceIn(11f, 58f).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = textColor,
+                    textAlign = TextAlign.Center,
+                ),
+                cursorBrush = SolidColor(textColor),
+                modifier = Modifier.fillMaxWidth().padding(end = if (isActive) 34.dp else 0.dp),
+            )
+            if (isActive) {
+                IconButton(onClick = onDelete, modifier = Modifier.align(Alignment.CenterEnd)) {
+                    Icon(Icons.Outlined.DeleteOutline, "Delete WordArt", tint = if (block.style == WordArtStyle.OUTLINE) MaterialTheme.colorScheme.error else Color.White, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }

@@ -144,12 +144,18 @@ import com.example.data.model.InkTool
 import com.example.data.model.ListType
 import com.example.data.model.NumberingStyle
 import com.example.data.model.PageMarginsPreset
+import com.example.data.model.PageNumberAlign
 import com.example.data.model.PageOrientation
 import com.example.data.model.PageSizePreset
 import com.example.data.model.ParagraphBorderStyle
 import com.example.data.model.ParagraphKind
 import com.example.data.model.RibbonTab
 import com.example.data.model.StationeryStyle
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Palette
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalUiStrings
 import com.example.ui.theme.DocFontSpecs
@@ -206,6 +212,12 @@ fun WordRibbonContainer(
     onOpenEnvelopes: () -> Unit = {},
     onOpenImmersiveReader: () -> Unit = {},
     onExportGalleryBatch: () -> Unit = {},
+    onOpenQuickTools: () -> Unit = {},
+    onOpenCalculator: () -> Unit = {},
+    onOpenScratchpad: () -> Unit = {},
+    onOpenBackups: () -> Unit = {},
+    onExportInkPng: () -> Unit = {},
+    onOpenInkColorPalette: () -> Unit = {},
 ) {
     val activeStyle = state.activeStyle
     val activeP = state.activeParagraph
@@ -371,9 +383,9 @@ fun WordRibbonContainer(
                                 onOpenComments = onOpenComments,
                                 onOpenInsertStudio = onOpenInsertStudio,
                             )
-                            RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers)
+                            RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers, onExportInkPng, onOpenInkColorPalette)
                             RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout, onOpenThemes, onOpenWatermark, onOpenEnvelopes, onOpenMailMerge)
-                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties, onOpenInspect, onOpenReviewingPane, onOpenCombineDocs)
+                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties, onOpenInspect, onOpenReviewingPane, onOpenCombineDocs, onOpenQuickTools, onOpenCalculator, onOpenScratchpad, onOpenBackups)
                             RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline, onOpenLayers, onOpenImmersiveReader, onExportGalleryBatch)
                         }
                     }
@@ -656,6 +668,8 @@ private fun DrawRibbonContent(
     onOpenShapes: () -> Unit,
     onOpenSignatures: () -> Unit,
     onOpenLayers: () -> Unit,
+    onExportInkPng: () -> Unit = {},
+    onOpenInkColorPalette: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -664,6 +678,12 @@ private fun DrawRibbonContent(
         FilterChip(selected = state.toolMode == EditorToolMode.OVERLAY, onClick = { viewModel.setToolMode(EditorToolMode.OVERLAY) }, label = { Text(s.overlayMode) })
     }
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(
+            selected = state.straightLineSnap,
+            onClick = viewModel::toggleStraightLineSnap,
+            leadingIcon = { Icon(Icons.Outlined.HorizontalRule, null, Modifier.size(15.dp)) },
+            label = { Text("Line Snap", fontSize = 11.5.sp) },
+        )
         InkTool.entries.forEach { tool ->
             FilterChip(
                 selected = state.toolMode == EditorToolMode.INK && state.activeInkTool == tool,
@@ -672,7 +692,13 @@ private fun DrawRibbonContent(
             )
         }
     }
-    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(
+            selected = false,
+            onClick = onOpenInkColorPalette,
+            leadingIcon = { Icon(Icons.Outlined.Palette, null, Modifier.size(15.dp)) },
+            label = { Text("Palette", fontSize = 11.sp) },
+        )
         listOf(0xFF1F242D.toInt(), 0xFF2B579A.toInt(), 0xFF9E3B3B.toInt(), 0xFF2E6B47.toInt(), 0xFFF2C94C.toInt(), 0xFF7B4DA0.toInt(), 0xFFE67E22.toInt()).forEach { c ->
             Box(
                 modifier = Modifier.minimumInteractiveComponentSize().size(28.dp).clip(CircleShape).background(Color(c))
@@ -681,11 +707,23 @@ private fun DrawRibbonContent(
             )
         }
     }
+    // Brush width presets + continuous thickness slider
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Brush:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        listOf(2f, 4f, 8f, 16f, 24f).forEach { w ->
+            val sel = kotlin.math.abs(state.activeInkWidth - w) < 0.8f
+            FilterChip(
+                selected = sel,
+                onClick = { viewModel.setActiveInkWidth(w) },
+                label = { Text("${w.toInt()}pt", fontSize = 11.sp) },
+            )
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("W ${state.activeInkWidth.toInt()}", style = MaterialTheme.typography.labelSmall)
-        Slider(value = state.activeInkWidth, onValueChange = viewModel::setActiveInkWidth, valueRange = 1.5f..32f, modifier = Modifier.weight(1f))
+        Slider(value = state.activeInkWidth, onValueChange = viewModel::setActiveInkWidth, valueRange = 1.5f..36f, modifier = Modifier.weight(1f))
         Text("${(state.activeInkOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-        Slider(value = state.activeInkOpacity, onValueChange = viewModel::setActiveInkOpacity, valueRange = 0.2f..1f, modifier = Modifier.weight(1f))
+        Slider(value = state.activeInkOpacity, onValueChange = viewModel::setActiveInkOpacity, valueRange = 0.1f..1f, modifier = Modifier.weight(1f))
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         RibbonActionTile(Icons.AutoMirrored.Outlined.Undo, s.undo, Modifier.weight(1f), viewModel::undoLastStroke)
@@ -696,6 +734,7 @@ private fun DrawRibbonContent(
         RibbonActionTile(Icons.Outlined.Draw, s.drawPad, Modifier.weight(1f), onOpenDrawing)
         RibbonActionTile(Icons.Outlined.Category, s.shape, Modifier.weight(1f), onOpenShapes)
         RibbonActionTile(Icons.Outlined.Brush, s.signature, Modifier.weight(1f), onOpenSignatures)
+        RibbonActionTile(Icons.Outlined.Image, "Ink PNG", Modifier.weight(1f), onExportInkPng)
     }
 }
 
@@ -780,6 +819,18 @@ private fun LayoutRibbonContent(
         Text("Snap", style = MaterialTheme.typography.labelMedium)
         Switch(checked = setup.snapEnabled, onCheckedChange = { c -> viewModel.updatePageSetup { it.copy(snapEnabled = c) } })
     }
+    if (setup.showPageNumbers) {
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Page # Align:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PageNumberAlign.entries.forEach { a ->
+                FilterChip(
+                    selected = setup.pageNumberAlign == a,
+                    onClick = { viewModel.updatePageNumberAlign(a) },
+                    label = { Text(a.label, fontSize = 11.sp) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -795,11 +846,21 @@ private fun ReviewRibbonContent(
     onOpenInspect: () -> Unit = {},
     onOpenReviewingPane: () -> Unit = {},
     onOpenCombineDocs: () -> Unit = {},
+    onOpenQuickTools: () -> Unit = {},
+    onOpenCalculator: () -> Unit = {},
+    onOpenScratchpad: () -> Unit = {},
+    onOpenBackups: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     val mins = state.pomodoroSecondsLeft / 60
     val secs = state.pomodoroSecondsLeft % 60
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RibbonActionTile(Icons.Outlined.AutoFixHigh, "Quick Tools", Modifier.weight(1f), onOpenQuickTools)
+            RibbonActionTile(Icons.Outlined.Calculate, "Calc", Modifier.weight(1f), onOpenCalculator)
+            RibbonActionTile(Icons.Outlined.EditNote, "Notes", Modifier.weight(1f), onOpenScratchpad)
+            RibbonActionTile(Icons.Outlined.Backup, "Backups", Modifier.weight(1f), onOpenBackups)
+        }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.Spellcheck, s.wordCount, Modifier.weight(1f)) { viewModel.runProofingCheck(); onOpenStats() }
             RibbonActionTile(Icons.Outlined.VolumeUp, if (state.isSpeaking) s.stopAudio else s.readAloud, Modifier.weight(1f), viewModel::toggleReadAloud)

@@ -9,9 +9,12 @@ import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.InlineStyle
 import com.example.data.model.ListType
+import com.example.data.model.PageBorderStyle
+import com.example.data.model.PageOrientation
 import com.example.data.model.PageSetup
 import com.example.data.model.PageSizePreset
 import com.example.data.model.ParagraphKind
+import com.example.data.model.TableBorderStyle
 import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.TemplateKind
@@ -202,6 +205,30 @@ object DocumentTemplates {
                     p("3. Results", ParagraphKind.HEADING_1, defaultFont),
                     DocBlock.ListOfFigures(),
                     DocBlock.Bibliography(style = CitationStyle.APA),
+                ),
+            )
+
+            TemplateKind.CERTIFICATE -> WordDocument(
+                title = "Certificate of Achievement",
+                pageSetup = setup.copy(
+                    orientation = PageOrientation.LANDSCAPE,
+                    showPageNumbers = false,
+                    pageBorderStyle = PageBorderStyle.DOUBLE,
+                    pageBorderWidthPt = 3f,
+                ),
+                blocks = listOf(
+                    p("CERTIFICATE OF ACHIEVEMENT", ParagraphKind.TITLE, defaultFont, align = DocAlign.CENTER, spaceAfter = 14f),
+                    p("This certifies that", ParagraphKind.SUBTITLE, defaultFont, align = DocAlign.CENTER, spaceAfter = 10f),
+                    p("[Recipient Full Name]", ParagraphKind.HEADING_1, defaultFont, align = DocAlign.CENTER, spaceAfter = 14f),
+                    p("has successfully completed the program with distinction and demonstrated outstanding dedication.", ParagraphKind.NORMAL, defaultFont, align = DocAlign.CENTER, spaceAfter = 28f),
+                    DocBlock.Table(
+                        rows = listOf(
+                            listOf(TableCellData("_______________________", align = DocAlign.CENTER), TableCellData("_______________________", align = DocAlign.CENTER)),
+                            listOf(TableCellData("Authorized Signature", bold = true, align = DocAlign.CENTER), TableCellData("Date", bold = true, align = DocAlign.CENTER)),
+                        ),
+                        hasHeaderRow = false,
+                        borderStyle = TableBorderStyle.NONE,
+                    ),
                 ),
             )
         }

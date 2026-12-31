@@ -119,6 +119,7 @@ enum class PageOrientation(val label: String) {
 }
 
 enum class PageMarginsPreset(val label: String, val pt: Float) {
+    ZERO("Zero", 14f),
     NARROW("Narrow", 36f),
     MODERATE("Moderate", 54f),
     NORMAL("Normal", 72f),
@@ -192,6 +193,10 @@ enum class OverlayKind(val label: String) {
     TRIANGLE("Triangle"),
     DIAMOND("Diamond"),
     STAR("Star"),
+    HEART("Heart"),
+    HEXAGON("Hexagon"),
+    BANNER("Banner"),
+    BRACKET("Bracket"),
     ARROW("Arrow"),
     LINE("Line"),
     CALLOUT("Bubble"),
@@ -204,6 +209,33 @@ enum class OverlayKind(val label: String) {
     WORDART("WordArt"),
     STICKER("Sticker"),
     EQUATION("Equation"),
+}
+
+enum class StrokeDashStyle(val label: String) {
+    SOLID("Solid"),
+    DASHED("Dashed"),
+    DOTTED("Dotted"),
+}
+
+enum class ArrowHeadStyle(val label: String) {
+    SINGLE("Arrow"),
+    DOUBLE("Double"),
+    DOT("Dot"),
+    NONE("Plain"),
+}
+
+enum class OverlayMaskShape(val label: String) {
+    NONE("None"),
+    ROUNDED("Rounded"),
+    CIRCLE("Circle"),
+    PILL("Pill"),
+    DIAMOND("Diamond"),
+}
+
+enum class PageNumberAlign(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right"),
 }
 
 enum class ImageFrameStyle(val label: String) {
@@ -359,6 +391,12 @@ data class PageOverlayItem(
     val flipH: Boolean = false,
     val flipV: Boolean = false,
     val aspectLocked: Boolean = false,
+    val dashStyle: StrokeDashStyle = StrokeDashStyle.SOLID,
+    val cornerRadiusDp: Float = 8f,
+    val hasShadow: Boolean = false,
+    val arrowStyle: ArrowHeadStyle = ArrowHeadStyle.SINGLE,
+    val maskShape: OverlayMaskShape = OverlayMaskShape.NONE,
+    val tightFit: Boolean = false,
 )
 
 data class PdfPageTransform(
@@ -418,6 +456,8 @@ sealed class DocBlock {
         val stylePreset: TableStylePreset = TableStylePreset.BLUE_HEADER,
         val borderStyle: TableBorderStyle = TableBorderStyle.FULL_GRID,
         val repeatHeaderRow: Boolean = true,
+        val rowHeightDp: Float = 0f,
+        val borderWidthPt: Float = 0.8f,
     ) : DocBlock()
 
     data class Image(
@@ -432,6 +472,9 @@ sealed class DocBlock {
         val rotationDeg: Int = 0,
         val frameStyle: ImageFrameStyle = ImageFrameStyle.NONE,
         val autoFigureNumber: Boolean = false,
+        val maskShape: OverlayMaskShape = OverlayMaskShape.NONE,
+        val offsetXDp: Float = 0f,
+        val offsetYDp: Float = 0f,
     ) : DocBlock()
 
     data class Divider(
@@ -453,6 +496,9 @@ sealed class DocBlock {
         ),
         val showLegend: Boolean = true,
         val showValues: Boolean = true,
+        val offsetXDp: Float = 0f,
+        val offsetYDp: Float = 0f,
+        val blockScale: Float = 1.0f,
     ) : DocBlock()
 
     data class Diagram(
@@ -461,6 +507,9 @@ sealed class DocBlock {
         val title: String = "Diagram",
         val nodes: List<String> = listOf("Plan", "Build", "Review", "Ship"),
         val accentArgb: Int = 0xFF2B579A.toInt(),
+        val offsetXDp: Float = 0f,
+        val offsetYDp: Float = 0f,
+        val blockScale: Float = 1.0f,
     ) : DocBlock()
 
     data class Equation(
@@ -473,6 +522,10 @@ sealed class DocBlock {
         val inkColorArgb: Int? = null,
         val isCompact: Boolean = false,
         val autoWrap: Boolean = true,
+        val borderWidthDp: Float = 1.0f,
+        val tightPadding: Boolean = false,
+        val offsetXDp: Float = 0f,
+        val offsetYDp: Float = 0f,
     ) : DocBlock()
 
     data class CodeBlockQr(
@@ -480,6 +533,9 @@ sealed class DocBlock {
         val payload: String = "https://example.com",
         val isQr: Boolean = true,
         val caption: String = "",
+        val offsetXDp: Float = 0f,
+        val offsetYDp: Float = 0f,
+        val blockScale: Float = 1.0f,
     ) : DocBlock()
 
     data class CoverPage(
@@ -521,6 +577,9 @@ sealed class DocBlock {
         val style: WordArtStyle = WordArtStyle.GRADIENT_BLUE,
         val fontFamily: String = "Inter",
         val fontSizeSp: Float = 26f,
+        val offsetXDp: Float = 0f,
+        val offsetYDp: Float = 0f,
+        val blockScale: Float = 1.0f,
     ) : DocBlock()
 
     data class FormField(
@@ -586,6 +645,7 @@ data class PageSetup(
     val differentFirstPage: Boolean = false,
     val showPageNumbers: Boolean = true,
     val pageNumberFormat: PageNumberFormat = PageNumberFormat.SIMPLE,
+    val pageNumberAlign: PageNumberAlign = PageNumberAlign.RIGHT,
     val watermarkText: String = "",
     val watermarkOpacity: Float = 0.08f,
     val watermarkAngleDeg: Float = -35f,
@@ -673,6 +733,7 @@ data class WordDocument(
     val wordGoal: Int = 0,
     val pinHash: String? = null,
     val metadata: DocumentMetadata = DocumentMetadata(),
+    val scratchpadNotes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -728,4 +789,5 @@ enum class TemplateKind(val title: String) {
     CONTRACT("Contract"),
     LESSON_PLAN("Lesson"),
     RESEARCH_PAPER("Research"),
+    CERTIFICATE("Certificate"),
 }

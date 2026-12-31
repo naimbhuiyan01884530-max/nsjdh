@@ -443,7 +443,9 @@ fun ShapesAndStampsDialog(
     val shapes = listOf(
         OverlayKind.RECT, OverlayKind.ROUNDED_RECT, OverlayKind.CIRCLE,
         OverlayKind.TRIANGLE, OverlayKind.DIAMOND, OverlayKind.STAR,
-        OverlayKind.ARROW, OverlayKind.LINE, OverlayKind.CALLOUT,
+        OverlayKind.HEART, OverlayKind.HEXAGON, OverlayKind.BANNER,
+        OverlayKind.BRACKET, OverlayKind.ARROW, OverlayKind.LINE,
+        OverlayKind.CALLOUT,
     )
     val stamps = listOf("APPROVED", "DRAFT", "PAID", "CONFIDENTIAL", "FINAL", "COPY", "URGENT", "SIGN HERE", "REVIEWED", "✓", "✗")
 
@@ -459,9 +461,14 @@ fun ShapesAndStampsDialog(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f).clickable { onInsertOverlay(k, "", 0xFF2B579A.toInt(), 0x182B579A); onDismiss() },
+                                modifier = Modifier.weight(1f).clickable {
+                                    val defFill = if (k == OverlayKind.ARROW || k == OverlayKind.LINE || k == OverlayKind.BRACKET) 0x00000000 else 0xFFDBEAFE.toInt()
+                                    onInsertOverlay(k, "", 0xFF2B579A.toInt(), defFill)
+                                    onDismiss()
+                                },
                             ) { Text(k.label, fontSize = 11.5.sp, modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)) }
                         }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
                 Text("TEXT BOX / NOTE / REDACT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

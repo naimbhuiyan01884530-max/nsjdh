@@ -59,14 +59,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.ArrowHeadStyle
 import com.example.data.model.EditorToolMode
 import com.example.data.model.InkStroke
 import com.example.data.model.InkTool
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.OverlayKind
+import com.example.data.model.OverlayMaskShape
 import com.example.data.model.PageBorderStyle
 import com.example.data.model.PageOverlayItem
 import com.example.data.model.StationeryStyle
+import com.example.data.model.StrokeDashStyle
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.util.ImageHelper
 import kotlin.math.PI
 import kotlin.math.abs
@@ -164,6 +172,7 @@ fun PageInkAndOverlayLayer(
     activeInkColor: Int,
     activeInkWidth: Float,
     activeInkOpacity: Float,
+    straightLineSnap: Boolean = false,
     onAddStroke: (InkStroke) -> Unit,
     onEraseAt: (NormalizedPoint) -> Unit,
     onSelectOverlay: (String?) -> Unit,
@@ -181,6 +190,7 @@ fun PageInkAndOverlayLayer(
     val latestInkColor by rememberUpdatedState(activeInkColor)
     val latestInkWidth by rememberUpdatedState(activeInkWidth)
     val latestInkOpacity by rememberUpdatedState(activeInkOpacity)
+    val latestStraightLine by rememberUpdatedState(straightLineSnap)
 
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
@@ -249,8 +259,21 @@ fun PageInkAndOverlayLayer(
                         onDrag = { change, _ ->
                             change.consume()
                             val pt = NormalizedPoint((change.position.x / boxW).coerceIn(0f, 1f), (change.position.y / boxH).coerceIn(0f, 1f))
-                            if (latestInkTool == InkTool.ERASER) latestEraseAt(pt)
-                            else livePoints = livePoints + pt
+                            if (latestInkTool == InkTool.ERASER) {
+                                latestEraseAt(pt)
+                            } else if (latestStraightLine && livePoints.isNotEmpty()) {
+                                val start = livePoints.first()
+                                val dx = abs(pt.x - start.x)
+                                val dy = abs(pt.y - start.y)
+                                val snapped = when {
+                                    dy < dx * 0.08f -> NormalizedPoint(pt.x, start.y)
+                                    dx < dy * 0.08f -> NormalizedPoint(start.x, pt.y)
+                                    else -> pt
+                                }
+                                livePoints = listOf(start, snapped)
+                            } else {
+                                livePoints = livePoints + pt
+                            }
                         },
                         onDragEnd = {
                             if (latestInkTool != InkTool.ERASER && livePoints.size >= 2) {
@@ -461,10 +484,18 @@ private fun OverlayItemBox(
                 rotationZ = rotDeg
             },
     ) {
-        // Inner visual body (supports Flip H/V & opacity independently from border and handles!)
+        // Inner visual body (supports Flip H/V, Drop Shadow, Clip Mask & opacity independently from border and handles!)
+        val maskClipShape = remember(item.maskShape, item.cornerRadiusDp) { overlayMaskToShape(item.maskShape, item.cornerRadiusDp) }
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .let { mod ->
+                    if (item.hasShadow) mod.shadow(elevation = 6.dp, shape = maskClipShape ?: RoundedCornerShape(item.cornerRadiusDp.dp), clip = false)
+                    else mod
+                }
+                .let { mod ->
+                    if (maskClipShape != null) mod.clip(maskClipShape) else mod
+                }
                 .graphicsLayer {
                     scaleX = if (item.flipH) -1f else 1f
                     scaleY = if (item.flipV) -1f else 1f
@@ -659,18 +690,53 @@ private fun OverlayItemBox(
     }
 }
 
+internal fun overlayMaskToShape(mask: OverlayMaskShape, cornerRadiusDp: Float): Shape? = when (mask) {
+    OverlayMaskShape.NONE -> null
+    OverlayMaskShape.ROUNDED -> RoundedCornerShape(cornerRadiusDp.coerceAtLeast(4f).dp)
+    OverlayMaskShape.CIRCLE -> CircleShape
+    OverlayMaskShape.PILL -> RoundedCornerShape(percent = 50)
+    OverlayMaskShape.DIAMOND -> object : Shape {
+        override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+            val p = Path().apply {
+                moveTo(size.width / 2f, 0f)
+                lineTo(size.width, size.height / 2f)
+                lineTo(size.width / 2f, size.height)
+                lineTo(0f, size.height / 2f)
+                close()
+            }
+            return Outline.Generic(p)
+        }
+    }
+}
+
+private fun dashEffectFor(style: StrokeDashStyle, widthPx: Float): PathEffect? = when (style) {
+    StrokeDashStyle.SOLID -> null
+    StrokeDashStyle.DASHED -> PathEffect.dashPathEffect(floatArrayOf(maxOf(10f, widthPx * 3.5f), maxOf(6f, widthPx * 2.2f)), 0f)
+    StrokeDashStyle.DOTTED -> PathEffect.dashPathEffect(floatArrayOf(maxOf(2f, widthPx * 0.9f), maxOf(5f, widthPx * 2.2f)), 0f)
+}
+
 @Composable
 private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
+    val rad = item.cornerRadiusDp.coerceIn(0f, 32f).dp
     when (item.kind) {
         OverlayKind.REDACTION -> Box(Modifier.fillMaxSize().background(Color.Black))
         OverlayKind.SIGNATURE, OverlayKind.IMAGE -> {
             bmp?.let { b ->
-                Image(bitmap = b.asImageBitmap(), contentDescription = item.kind.label, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                Image(
+                    bitmap = b.asImageBitmap(),
+                    contentDescription = item.kind.label,
+                    contentScale = if (item.maskShape == OverlayMaskShape.CIRCLE || item.maskShape == OverlayMaskShape.DIAMOND) ContentScale.Crop else ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
         OverlayKind.STAMP -> {
+            val hasFill = (item.fillArgb ushr 24) > 0
             Box(
-                Modifier.fillMaxSize().border(2.dp, Color(item.strokeArgb), RoundedCornerShape(6.dp)),
+                Modifier
+                    .fillMaxSize()
+                    .then(if (hasFill) Modifier.clip(RoundedCornerShape(rad)).background(Color(item.fillArgb)) else Modifier)
+                    .border(item.strokeWidthDp.coerceAtLeast(0.5f).dp, Color(item.strokeArgb), RoundedCornerShape(rad)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(item.text.uppercase().ifBlank { "STAMP" }, color = Color(item.strokeArgb), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
@@ -679,17 +745,18 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
         OverlayKind.WORDART -> {
             val c1 = Color(item.strokeArgb)
             val c2 = if ((item.fillArgb ushr 24) > 0) Color(item.fillArgb) else c1.copy(alpha = 0.72f)
-            Box(
+            BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(rad))
                     .background(Brush.linearGradient(listOf(c1, c2)))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val dynFont = (maxHeight.value * 0.48f).coerceIn(10f, 68f)
                 Text(
                     text = item.text.ifBlank { "WordArt" },
-                    fontSize = 18.sp,
+                    fontSize = dynFont.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(item.textColorArgb),
                     textAlign = TextAlign.Center,
@@ -706,7 +773,7 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
                     .fillMaxSize()
                     .clip(RoundedCornerShape(999.dp))
                     .background(fill)
-                    .border(1.5.dp, Color(item.strokeArgb), RoundedCornerShape(999.dp))
+                    .border(item.strokeWidthDp.coerceAtLeast(0.5f).dp, Color(item.strokeArgb), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -721,30 +788,56 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
             }
         }
         OverlayKind.EQUATION -> {
+            val context = LocalContext.current
             val hasFill = (item.fillArgb ushr 24) > 0
             val hasBorder = item.strokeWidthDp > 0.2f && (item.strokeArgb ushr 24) > 0
-            Box(
+            val formula = item.text.ifBlank { "E = mc^2" }
+            val padX = if (item.tightFit) (if (hasBorder) item.strokeWidthDp + 1f else 0f) else (if (hasBorder) 4f else 1f)
+            val padY = if (item.tightFit) (if (hasBorder) item.strokeWidthDp + 1f else 0f) else (if (hasBorder) 3f else 1f)
+            val refFont = 18f
+            val (natW, natH) = remember(formula, item.textColorArgb) {
+                measureMathEquationSizePx(
+                    context = context,
+                    formula = formula,
+                    maxWidthPx = 2000f,
+                    baseFontPx = refFont,
+                    inkColor = item.textColorArgb,
+                    autoWrap = false,
+                )
+            }
+            BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
-                    .then(if (hasFill) Modifier.clip(RoundedCornerShape(8.dp)).background(Color(item.fillArgb)) else Modifier)
-                    .then(if (hasBorder) Modifier.border(item.strokeWidthDp.dp, Color(item.strokeArgb), RoundedCornerShape(8.dp)) else Modifier)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .then(if (hasFill) Modifier.clip(RoundedCornerShape(rad)).background(Color(item.fillArgb)) else Modifier)
+                    .then(if (hasBorder) Modifier.border(item.strokeWidthDp.dp, Color(item.strokeArgb), RoundedCornerShape(rad)) else Modifier)
+                    .padding(horizontal = padX.dp, vertical = padY.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val availW = (maxWidth.value).coerceAtLeast(6f)
+                val availH = (maxHeight.value).coerceAtLeast(6f)
+                // True proportional container-driven scaling (0.2x to 6.5x+, NO 1.4x clamp!)
+                val scaleFit = minOf(availW / natW.coerceAtLeast(1f), availH / natH.coerceAtLeast(1f))
+                val scaledFontSp = (refFont * scaleFit).coerceIn(4f, 128f)
                 MathEquationView(
-                    formula = item.text.ifBlank { "E = mc^2" },
+                    formula = formula,
                     color = Color(item.textColorArgb),
-                    fontSizeSp = (16f * (item.wFrac / 0.55f).coerceIn(0.65f, 1.4f)),
+                    fontSizeSp = scaledFontSp,
                     align = com.example.data.model.EquationAlign.CENTER,
-                    autoWrap = true,
-                    maxWidthDp = 360f,
+                    autoWrap = false,
+                    maxWidthDp = (availW + 40f).coerceAtLeast(24f),
+                    wrapContentWidth = true,
                 )
             }
         }
         OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT -> {
             val bg = if (item.kind == OverlayKind.STICKY_NOTE && (item.fillArgb ushr 24) == 0) Color(0xFFFFF4B8) else Color(item.fillArgb)
             Box(
-                Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(bg).border(1.2.dp, Color(item.strokeArgb), RoundedCornerShape(8.dp)).padding(6.dp),
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(rad))
+                    .background(bg)
+                    .border(item.strokeWidthDp.coerceAtLeast(0.5f).dp, Color(item.strokeArgb), RoundedCornerShape(rad))
+                    .padding(6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(item.text.ifBlank { item.kind.label }, fontSize = 12.sp, color = Color(item.textColorArgb), textAlign = TextAlign.Start)
@@ -752,21 +845,27 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
         }
         else -> {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = Stroke(width = item.strokeWidthDp.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val wPx = item.strokeWidthDp.coerceAtLeast(0.4f).dp.toPx()
+                val dash = dashEffectFor(item.dashStyle, wPx)
+                val stroke = Stroke(width = wPx, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dash)
                 val sc = Color(item.strokeArgb)
                 val fc = Color(item.fillArgb)
                 val hasFill = (item.fillArgb ushr 24) > 0
+                val crPx = item.cornerRadiusDp.dp.toPx()
                 when (item.kind) {
-                    OverlayKind.RECT -> { if (hasFill) drawRect(fc); drawRect(sc, style = stroke) }
-                    OverlayKind.ROUNDED_RECT -> { if (hasFill) drawRoundRect(fc, cornerRadius = CornerRadius(12.dp.toPx())); drawRoundRect(sc, cornerRadius = CornerRadius(12.dp.toPx()), style = stroke) }
-                    OverlayKind.CIRCLE -> { if (hasFill) drawOval(fc); drawOval(sc, style = stroke) }
+                    OverlayKind.RECT -> { if (hasFill) drawRect(fc); if (wPx > 0.2f) drawRect(sc, style = stroke) }
+                    OverlayKind.ROUNDED_RECT -> {
+                        if (hasFill) drawRoundRect(fc, cornerRadius = CornerRadius(crPx))
+                        if (wPx > 0.2f) drawRoundRect(sc, cornerRadius = CornerRadius(crPx), style = stroke)
+                    }
+                    OverlayKind.CIRCLE -> { if (hasFill) drawOval(fc); if (wPx > 0.2f) drawOval(sc, style = stroke) }
                     OverlayKind.TRIANGLE -> {
                         val p = Path().apply { moveTo(size.width / 2f, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-                        if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
+                        if (hasFill) drawPath(p, fc); if (wPx > 0.2f) drawPath(p, sc, style = stroke)
                     }
                     OverlayKind.DIAMOND -> {
                         val p = Path().apply { moveTo(size.width / 2f, 0f); lineTo(size.width, size.height / 2f); lineTo(size.width / 2f, size.height); lineTo(0f, size.height / 2f); close() }
-                        if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
+                        if (hasFill) drawPath(p, fc); if (wPx > 0.2f) drawPath(p, sc, style = stroke)
                     }
                     OverlayKind.STAR -> {
                         val p = Path()
@@ -779,15 +878,73 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
                             if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
                         }
                         p.close()
-                        if (hasFill) drawPath(p, fc); drawPath(p, sc, style = stroke)
+                        if (hasFill) drawPath(p, fc); if (wPx > 0.2f) drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.HEART -> {
+                        val w = size.width; val h = size.height
+                        val p = Path().apply {
+                            moveTo(w * 0.5f, h * 0.92f)
+                            cubicTo(w * 0.08f, h * 0.62f, w * 0.02f, h * 0.26f, w * 0.28f, h * 0.14f)
+                            cubicTo(w * 0.42f, h * 0.08f, w * 0.5f, h * 0.24f, w * 0.5f, h * 0.30f)
+                            cubicTo(w * 0.5f, h * 0.24f, w * 0.58f, h * 0.08f, w * 0.72f, h * 0.14f)
+                            cubicTo(w * 0.98f, h * 0.26f, w * 0.92f, h * 0.62f, w * 0.5f, h * 0.92f)
+                            close()
+                        }
+                        if (hasFill) drawPath(p, fc); if (wPx > 0.2f) drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.HEXAGON -> {
+                        val p = Path()
+                        val cx = size.width / 2f; val cy = size.height / 2f
+                        for (i in 0 until 6) {
+                            val a = Math.toRadians(-90.0 + i * 60.0)
+                            val x = cx + (cos(a) * cx * 0.96f).toFloat()
+                            val y = cy + (sin(a) * cy * 0.96f).toFloat()
+                            if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                        }
+                        p.close()
+                        if (hasFill) drawPath(p, fc); if (wPx > 0.2f) drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.BANNER -> {
+                        val w = size.width; val h = size.height
+                        val notch = minOf(w * 0.12f, h * 0.5f)
+                        val p = Path().apply {
+                            moveTo(0f, 0f); lineTo(w, 0f); lineTo(w - notch, h / 2f)
+                            lineTo(w, h); lineTo(0f, h); lineTo(notch, h / 2f); close()
+                        }
+                        if (hasFill) drawPath(p, fc); if (wPx > 0.2f) drawPath(p, sc, style = stroke)
+                    }
+                    OverlayKind.BRACKET -> {
+                        val w = size.width; val h = size.height
+                        val p = Path().apply {
+                            moveTo(w * 0.65f, 0f)
+                            cubicTo(w * 0.2f, 0f, w * 0.45f, h * 0.42f, w * 0.08f, h * 0.5f)
+                            cubicTo(w * 0.45f, h * 0.58f, w * 0.2f, h, w * 0.65f, h)
+                        }
+                        drawPath(p, sc, style = stroke)
                     }
                     OverlayKind.ARROW -> {
-                        drawLine(sc, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), strokeWidth = stroke.width)
-                        val h = minOf(size.height * 0.4f, 14.dp.toPx())
-                        drawLine(sc, Offset(size.width, size.height / 2f), Offset(size.width - h, size.height / 2f - h * 0.7f), strokeWidth = stroke.width)
-                        drawLine(sc, Offset(size.width, size.height / 2f), Offset(size.width - h, size.height / 2f + h * 0.7f), strokeWidth = stroke.width)
+                        val cy = size.height / 2f
+                        val h = minOf(size.height * 0.42f, 14.dp.toPx() + wPx * 1.2f)
+                        drawLine(sc, Offset(0f, cy), Offset(size.width, cy), strokeWidth = wPx, cap = StrokeCap.Round, pathEffect = dash)
+                        when (item.arrowStyle) {
+                            ArrowHeadStyle.SINGLE -> {
+                                drawLine(sc, Offset(size.width, cy), Offset(size.width - h, cy - h * 0.65f), strokeWidth = wPx, cap = StrokeCap.Round)
+                                drawLine(sc, Offset(size.width, cy), Offset(size.width - h, cy + h * 0.65f), strokeWidth = wPx, cap = StrokeCap.Round)
+                            }
+                            ArrowHeadStyle.DOUBLE -> {
+                                drawLine(sc, Offset(size.width, cy), Offset(size.width - h, cy - h * 0.65f), strokeWidth = wPx, cap = StrokeCap.Round)
+                                drawLine(sc, Offset(size.width, cy), Offset(size.width - h, cy + h * 0.65f), strokeWidth = wPx, cap = StrokeCap.Round)
+                                drawLine(sc, Offset(0f, cy), Offset(h, cy - h * 0.65f), strokeWidth = wPx, cap = StrokeCap.Round)
+                                drawLine(sc, Offset(0f, cy), Offset(h, cy + h * 0.65f), strokeWidth = wPx, cap = StrokeCap.Round)
+                            }
+                            ArrowHeadStyle.DOT -> {
+                                drawCircle(sc, radius = (wPx * 1.9f).coerceAtLeast(5f), center = Offset(size.width, cy))
+                                drawCircle(sc, radius = (wPx * 1.9f).coerceAtLeast(5f), center = Offset(0f, cy))
+                            }
+                            ArrowHeadStyle.NONE -> Unit
+                        }
                     }
-                    OverlayKind.LINE -> drawLine(sc, Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = stroke.width)
+                    OverlayKind.LINE -> drawLine(sc, Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = wPx, cap = StrokeCap.Round, pathEffect = dash)
                     else -> Unit
                 }
             }

@@ -61,6 +61,12 @@ import com.example.data.model.TableStylePreset
 import com.example.data.model.WordDocument
 import com.example.data.model.EquationAlign
 import com.example.data.model.EquationBoxStyle
+import com.example.data.model.OverlayMaskShape
+import com.example.data.model.PageNumberAlign
+import com.example.data.io.PdfStudioEngine
+import com.example.data.local.DocumentSerializer
+import org.json.JSONObject
+import java.io.File
 import com.example.data.util.DetectedMathMatch
 import com.example.data.util.DiffAndReadability
 import com.example.data.util.ImageHelper
@@ -148,6 +154,11 @@ data class EditorUiState(
     // Equation Mode & Smart Auto-Detection
     val equationModeEnabled: Boolean = false,
     val detectedMathSuggestion: MathSuggestion? = null,
+    // Studio Pro Tools (Ink snap, Overlay Format Painter, Pinned Formulas, Offline Backups)
+    val straightLineSnap: Boolean = false,
+    val copiedOverlayStyle: PageOverlayItem? = null,
+    val pinnedFormulas: List<String> = emptyList(),
+    val backupSnapshots: List<BackupSnapshotInfo> = emptyList(),
 )
 
 data class MathSuggestion(
@@ -2028,7 +2039,7 @@ class EditorViewModel(
     fun insertSymbol(symbol: String) = insertTextAtCursor(symbol)
     fun insertRawText(snippet: String) = insertTextAtCursor(snippet)
 
-    private fun insertTextAtCursor(snippet: String) {
+    fun insertTextAtCursor(snippet: String) {
         val p = activeParagraphOrFirst() ?: return
         val sel = _uiState.value.activeSelection
         val start = minOf(sel.start, sel.end).coerceIn(0, p.text.length)
@@ -2508,7 +2519,7 @@ class EditorViewModel(
     }
 
     // Image actions & scan filters
-    fun updateImageWidth(blockId: String, fraction: Float) = updateImage(blockId, false) { it.copy(widthFraction = fraction.coerceIn(0.25f, 1.0f)) }
+    fun updateImageWidth(blockId: String, fraction: Float) = updateImage(blockId, false) { it.copy(widthFraction = fraction.coerceIn(0.18f, 1.0f)) }
     fun updateImageCaption(blockId: String, caption: String) = updateImage(blockId, false) { it.copy(caption = caption) }
     fun updateImageAlign(blockId: String, align: DocAlign) = updateImage(blockId, true) { it.copy(align = align) }
     fun updateImageFilter(blockId: String, filter: ImageFilterMode) = updateImage(blockId, true) { it.copy(filterMode = filter) }
@@ -2516,6 +2527,14 @@ class EditorViewModel(
     fun toggleImageBorder(blockId: String) = updateImage(blockId, true) { it.copy(hasBorder = !it.hasBorder) }
     fun setImageFrameStyle(blockId: String, frameStyle: com.example.data.model.ImageFrameStyle) = updateImage(blockId, true) { it.copy(frameStyle = frameStyle) }
     fun toggleImageAutoFigure(blockId: String) = updateImage(blockId, true) { it.copy(autoFigureNumber = !it.autoFigureNumber) }
+    fun setImageMaskShape(blockId: String, maskShape: OverlayMaskShape) = updateImage(blockId, true) { it.copy(maskShape = maskShape) }
+    fun updateImageTransform(blockId: String, offsetXDp: Float, offsetYDp: Float, widthFraction: Float) = updateImage(blockId, false) {
+        it.copy(
+            offsetXDp = offsetXDp.coerceIn(-180f, 180f),
+            offsetYDp = offsetYDp.coerceIn(-240f, 240f),
+            widthFraction = widthFraction.coerceIn(0.18f, 1.0f),
+        )
+    }
 
     private fun updateImage(blockId: String, recordUndo: Boolean, transform: (DocBlock.Image) -> DocBlock.Image) {
         updateDocument(recordUndo = recordUndo, forceUndo = recordUndo) { doc ->
@@ -3076,6 +3095,373 @@ class EditorViewModel(
                 if (res.error != null) res.error
                 else "Saved ${res.savedCount}/${res.totalPages} ${if (asJpg) "JPG" else "PNG"} to Gallery"
             )
+        }
+    }
+
+    // ==================== STUDIO PRO TOOLS & INLINE TRANSFORMS ====================
+
+    fun toggleStraightLineSnap() {
+        val next = !_uiState.value.straightLineSnap
+        _uiState.update { it.copy(straightLineSnap = next) }
+        emitStatus(if (next) "Straight line snap ON" else "Freehand ink ON")
+    }
+
+    fun updatePageNumberAlign(align: PageNumberAlign) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(pageSetup = doc.pageSetup.copy(pageNumberAlign = align, showPageNumbers = true))
+        }
+    }
+
+    fun copyOverlayStyle(item: PageOverlayItem) {
+        _uiState.update { it.copy(copiedOverlayStyle = item) }
+        emitStatus("Style copied — tap Paste Style on any object")
+    }
+
+    fun pasteOverlayStyle(targetId: String) {
+        val src = _uiState.value.copiedOverlayStyle ?: return
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(overlays = doc.overlays.map { o ->
+                if (o.id != targetId) o else o.copy(
+                    strokeArgb = src.strokeArgb,
+                    fillArgb = src.fillArgb,
+                    textColorArgb = src.textColorArgb,
+                    strokeWidthDp = src.strokeWidthDp,
+                    opacity = src.opacity,
+                    dashStyle = src.dashStyle,
+                    cornerRadiusDp = src.cornerRadiusDp,
+                    hasShadow = src.hasShadow,
+                    arrowStyle = src.arrowStyle,
+                    maskShape = src.maskShape,
+                )
+            })
+        }
+        emitStatus("Style applied")
+    }
+
+    fun alignOverlayToPage(overlayId: String, mode: String) {
+        val margin = 0.04f
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(overlays = doc.overlays.map { o ->
+                if (o.id != overlayId || o.locked) o else when (mode) {
+                    "LEFT" -> o.copy(xFrac = margin)
+                    "HCENTER" -> o.copy(xFrac = ((1f - o.wFrac) / 2f).coerceIn(0f, 1f))
+                    "RIGHT" -> o.copy(xFrac = (1f - o.wFrac - margin).coerceIn(0f, 1f))
+                    "TOP" -> o.copy(yFrac = margin)
+                    "VCENTER" -> o.copy(yFrac = ((1f - o.hFrac) / 2f).coerceIn(0f, 1f))
+                    "BOTTOM" -> o.copy(yFrac = (1f - o.hFrac - margin).coerceIn(0f, 1f))
+                    else -> o
+                }
+            })
+        }
+    }
+
+    /**
+     * One-tap tight Auto-Fit for a floating equation overlay:
+     * computes exact rendered formula bounds around the item's center, eliminates extra space,
+     * and locks aspect ratio so resizing scales both the box and text smoothly together.
+     */
+    fun autoFitEquationOverlay(overlayId: String) {
+        val doc = _uiState.value.document
+        val item = doc.overlays.firstOrNull { it.id == overlayId && it.kind == OverlayKind.EQUATION } ?: return
+        val setup = doc.pageSetup
+        val pageW = setup.effWidthPt().toFloat().coerceAtLeast(200f)
+        val pageH = setup.effHeightPt().toFloat().coerceAtLeast(200f)
+        val (natW, natH) = measureMathEquationSizePx(
+            context = getApplication(),
+            formula = item.text.ifBlank { "E = mc^2" },
+            maxWidthPx = 4096f,
+            baseFontPx = 19f,
+            inkColor = item.strokeArgb,
+            autoWrap = false,
+        )
+        val padPt = 2f
+        val curW = (item.wFrac * pageW).coerceAtLeast(24f)
+        val curH = (item.hFrac * pageH).coerceAtLeast(16f)
+        val scale = minOf(curW / natW.coerceAtLeast(1f), curH / natH.coerceAtLeast(1f)).coerceIn(0.45f, 4.0f)
+        val tightWFrac = ((natW * scale + padPt * 2f) / pageW).coerceIn(0.06f, 0.96f)
+        val tightHFrac = ((natH * scale + padPt * 2f) / pageH).coerceIn(0.025f, 0.92f)
+        val cx = item.xFrac + item.wFrac / 2f
+        val cy = item.yFrac + item.hFrac / 2f
+        val updated = item.copy(
+            wFrac = tightWFrac,
+            hFrac = tightHFrac,
+            xFrac = (cx - tightWFrac / 2f).coerceIn(0f, (1f - tightWFrac).coerceAtLeast(0f)),
+            yFrac = (cy - tightHFrac / 2f).coerceIn(0f, (1f - tightHFrac).coerceAtLeast(0f)),
+            tightFit = true,
+            aspectLocked = true,
+        )
+        updateDocument(forceUndo = true) { d ->
+            d.copy(overlays = d.overlays.map { if (it.id == overlayId) updated else it })
+        }
+        emitStatus("Equation auto-fitted tight")
+    }
+
+    fun updateEquationTransform(blockId: String, offsetXDp: Float, offsetYDp: Float, scale: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Equation) {
+                    b.copy(
+                        offsetXDp = offsetXDp.coerceIn(-180f, 180f),
+                        offsetYDp = offsetYDp.coerceIn(-240f, 240f),
+                        scale = scale.coerceIn(0.35f, 3.5f),
+                    )
+                } else b
+            })
+        }
+    }
+
+    fun updateChartTransform(blockId: String, offsetXDp: Float, offsetYDp: Float, scale: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Chart) {
+                    b.copy(offsetXDp = offsetXDp.coerceIn(-180f, 180f), offsetYDp = offsetYDp.coerceIn(-240f, 240f), blockScale = scale.coerceIn(0.45f, 1.5f))
+                } else b
+            })
+        }
+    }
+
+    fun updateDiagramTransform(blockId: String, offsetXDp: Float, offsetYDp: Float, scale: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Diagram) {
+                    b.copy(offsetXDp = offsetXDp.coerceIn(-180f, 180f), offsetYDp = offsetYDp.coerceIn(-240f, 240f), blockScale = scale.coerceIn(0.45f, 1.5f))
+                } else b
+            })
+        }
+    }
+
+    fun updateQrTransform(blockId: String, offsetXDp: Float, offsetYDp: Float, scale: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.CodeBlockQr) {
+                    b.copy(offsetXDp = offsetXDp.coerceIn(-180f, 180f), offsetYDp = offsetYDp.coerceIn(-240f, 240f), blockScale = scale.coerceIn(0.45f, 1.8f))
+                } else b
+            })
+        }
+    }
+
+    fun updateWordArtTransform(blockId: String, offsetXDp: Float, offsetYDp: Float, scale: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.WordArt) {
+                    b.copy(offsetXDp = offsetXDp.coerceIn(-180f, 180f), offsetYDp = offsetYDp.coerceIn(-240f, 240f), blockScale = scale.coerceIn(0.45f, 2.2f))
+                } else b
+            })
+        }
+    }
+
+    // ---- Advanced Table Quick Actions ----
+    fun tableMergeLastDataRow(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table && b.rows.isNotEmpty()) {
+                    val lastIdx = b.rows.lastIndex
+                    val mergedText = b.rows[lastIdx].map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" • ")
+                    val colCount = b.rows.maxOfOrNull { it.size } ?: 1
+                    val mergedCell = b.rows[lastIdx].first().copy(text = mergedText, colSpan = colCount)
+                    val newRows = b.rows.toMutableList().also { it[lastIdx] = listOf(mergedCell) }
+                    b.copy(rows = newRows)
+                } else b
+            })
+        }
+        emitStatus("Bottom row merged")
+    }
+
+    fun tableUnmergeAllRows(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table) {
+                    val colCount = b.rows.maxOfOrNull { row -> row.sumOf { it.colSpan.coerceAtLeast(1) } } ?: 1
+                    val fixed = b.rows.map { row ->
+                        val expanded = mutableListOf<TableCellData>()
+                        row.forEach { cell ->
+                            expanded.add(cell.copy(colSpan = 1))
+                            repeat((cell.colSpan - 1).coerceAtLeast(0)) { expanded.add(TableCellData("")) }
+                        }
+                        while (expanded.size < colCount) expanded.add(TableCellData(""))
+                        expanded
+                    }
+                    b.copy(rows = fixed)
+                } else b
+            })
+        }
+        emitStatus("Cells unmerged")
+    }
+
+    fun tableSetRowHeight(blockId: String, heightDp: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table) b.copy(rowHeightDp = heightDp.coerceIn(0f, 120f)) else b
+            })
+        }
+    }
+
+    fun tableSetBorderWidth(blockId: String, widthPt: Float) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table) b.copy(borderWidthPt = widthPt.coerceIn(0.3f, 5f)) else b
+            })
+        }
+    }
+
+    fun tableToggleZebra(blockId: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table) {
+                    val next = if (b.stylePreset == TableStylePreset.STRIPED) TableStylePreset.CLASSIC else TableStylePreset.STRIPED
+                    b.copy(stylePreset = next)
+                } else b
+            })
+        }
+    }
+
+    fun tableInsertFormulaIntoLastRow(blockId: String, fnPrefix: String) {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b.id == blockId && b is DocBlock.Table && b.rows.isNotEmpty()) {
+                    val colCount = b.rows.maxOfOrNull { it.size } ?: 1
+                    val lastCol = (colCount - 1).coerceAtLeast(0)
+                    val colLetter = ('A' + lastCol.coerceAtMost(25))
+                    val startRow = if (b.hasHeaderRow) 2 else 1
+                    val endRow = b.rows.size.coerceAtLeast(startRow)
+                    val formula = "$fnPrefix(${colLetter}${startRow}:${colLetter}${endRow})"
+                    val newRow = MutableList(colCount) { idx ->
+                        when (idx) {
+                            0 -> TableCellData(fnPrefix.removePrefix("="), bold = true)
+                            lastCol -> TableCellData(formula, bold = true, align = DocAlign.RIGHT)
+                            else -> TableCellData("")
+                        }
+                    }
+                    b.copy(rows = b.rows + listOf(newRow))
+                } else b
+            })
+        }
+        emitStatus("Inserted $fnPrefix row")
+    }
+
+    // ---- Smart Text, Bengali/English Numerals & Scratchpad ----
+    fun applySmartTransformToActiveParagraph(transform: (String) -> String, label: String) {
+        val p = activeParagraphOrFirst() ?: return
+        val newText = transform(p.text)
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(text = newText, spans = emptyList()) else it })
+        }
+        emitStatus(label)
+    }
+
+    fun convertAllDocumentDigits(toBengali: Boolean) {
+        val conv: (String) -> String = if (toBengali) ::convertEnglishToBengaliDigits else ::convertBengaliToEnglishDigits
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                when (b) {
+                    is DocBlock.Paragraph -> b.copy(text = conv(b.text))
+                    is DocBlock.Table -> b.copy(rows = b.rows.map { r -> r.map { c -> c.copy(text = conv(c.text)) } })
+                    else -> b
+                }
+            })
+        }
+        emitStatus(if (toBengali) "Converted digits to ১২৩" else "Converted digits to 123")
+    }
+
+    fun cleanDocumentTypography() {
+        updateDocument(forceUndo = true) { doc ->
+            doc.copy(blocks = doc.blocks.map { b ->
+                if (b is DocBlock.Paragraph) b.copy(text = fixSmartTypographyAndBengali(cleanExtraWhitespaceSmart(b.text))) else b
+            })
+        }
+        emitStatus("Document typography cleaned")
+    }
+
+    fun updateScratchpadNotes(notes: String) {
+        updateDocument(recordUndo = false, forceUndo = false) { doc ->
+            doc.copy(scratchpadNotes = notes)
+        }
+    }
+
+    // ---- Pinned Favorite Formulas (persisted locally via SharedPreferences) ----
+    private fun prefsPins() = getApplication<Application>().getSharedPreferences("worddoc_pins", Application.MODE_PRIVATE)
+
+    fun loadPinnedFormulas() {
+        val raw = prefsPins().getString("formulas", "").orEmpty()
+        val list = raw.split("\u001F").filter { it.isNotBlank() }
+        _uiState.update { it.copy(pinnedFormulas = list) }
+    }
+
+    fun togglePinFormula(formula: String) {
+        val clean = formula.trim()
+        if (clean.isEmpty()) return
+        val cur = _uiState.value.pinnedFormulas.toMutableList()
+        val added = if (cur.contains(clean)) { cur.remove(clean); false } else { cur.add(0, clean); true }
+        prefsPins().edit().putString("formulas", cur.take(30).joinToString("\u001F")).apply()
+        _uiState.update { it.copy(pinnedFormulas = cur.take(30)) }
+        emitStatus(if (added) "Formula pinned to favorites" else "Removed from favorites")
+    }
+
+    // ---- Offline Local Backup Snapshots (filesDir/backups/<docId>/) ----
+    private fun backupDir(): File = File(getApplication<Application>().filesDir, "backups/$documentId").also { it.mkdirs() }
+
+    fun loadBackupSnapshots() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val files = backupDir().listFiles()?.filter { it.extension == "wdbk" }?.sortedByDescending { it.lastModified() }.orEmpty()
+            val list = files.map { f ->
+                val parts = f.nameWithoutExtension.split("__", limit = 2)
+                BackupSnapshotInfo(
+                    id = f.absolutePath,
+                    label = parts.getOrNull(1)?.replace('_', ' ') ?: f.nameWithoutExtension,
+                    timestamp = f.lastModified(),
+                    sizeBytes = f.length(),
+                )
+            }
+            _uiState.update { it.copy(backupSnapshots = list) }
+        }
+    }
+
+    fun createBackupSnapshot(label: String) {
+        val doc = _uiState.value.document
+        viewModelScope.launch(Dispatchers.IO) {
+            val safeLabel = label.trim().ifBlank { "Snapshot" }.replace(Regex("[^a-zA-Z0-9_\\- ]"), "").replace(' ', '_').take(32)
+            val file = File(backupDir(), "${System.currentTimeMillis()}__$safeLabel.wdbk")
+            file.writeText(DocumentSerializer.toJson(doc).toString())
+            loadBackupSnapshots()
+            withContext(Dispatchers.Main) { emitStatus("Backup saved: $label") }
+        }
+    }
+
+    fun restoreBackupSnapshot(filePath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = File(filePath)
+            if (!f.exists()) return@launch
+            val restored = runCatching { DocumentSerializer.fromJson(JSONObject(f.readText())) }.getOrNull() ?: return@launch
+            withContext(Dispatchers.Main) {
+                updateDocument(forceUndo = true) { restored.copy(id = documentId) }
+                emitStatus("Backup restored")
+            }
+        }
+    }
+
+    fun deleteBackupSnapshot(filePath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(filePath).delete() }
+            loadBackupSnapshots()
+        }
+    }
+
+    fun exportDrawingLayerPng(pageIndex: Int, outUri: Uri) {
+        val doc = _uiState.value.document
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openOutputStream(outUri)?.use { out ->
+                        PdfStudioEngine.exportInkLayerPng(
+                            context = getApplication(),
+                            ink = doc.inkStrokes,
+                            pageIndex = pageIndex,
+                            out = out,
+                        )
+                    } ?: error("Cannot open destination")
+                }
+            }
+            emitStatus(if (res.isSuccess) "Drawing PNG exported" else "Export failed")
         }
     }
 

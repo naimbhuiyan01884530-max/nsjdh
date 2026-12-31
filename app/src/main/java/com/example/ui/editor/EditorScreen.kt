@@ -218,9 +218,18 @@ fun EditorScreen(
     var showThumbnailStrip by remember { mutableStateOf(false) }
     var showPageManager by remember { mutableStateOf(false) }
     var showJumpToPageDialog by remember { mutableStateOf(false) }
+    var showQuickTools by remember { mutableStateOf(false) }
+    var showCalculator by remember { mutableStateOf(false) }
+    var showScratchpad by remember { mutableStateOf(false) }
+    var showBackups by remember { mutableStateOf(false) }
+    var paletteDialogMode by remember { mutableStateOf<String?>(null) } // "STROKE", "FILL", "EQ_INK", "PEN"
     val pageLazyListState = rememberLazyListState()
     val pdfLazyListState = rememberLazyListState()
     val pageHScrollState = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        viewModel.loadPinnedFormulas()
+    }
 
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
     var pendingSplitIndices by remember { mutableStateOf<List<Int>?>(null) }
@@ -263,6 +272,9 @@ fun EditorScreen(
     val pngExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.PNG.mimeType)) { uri ->
         if (uri != null) viewModel.exportToUri(ExportFormat.PNG, uri)
         pendingExportFormat = null
+    }
+    val inkPngExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        if (uri != null) viewModel.exportDrawingLayerPng(state.activePdfPageIndex, uri)
     }
     val csvExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportFormat.CSV.mimeType)) { uri ->
         if (uri != null) viewModel.exportToUri(ExportFormat.CSV, uri)
@@ -865,6 +877,7 @@ fun EditorScreen(
                                                     activeInkColor = state.activeInkColor,
                                                     activeInkWidth = state.activeInkWidth,
                                                     activeInkOpacity = state.activeInkOpacity,
+                                                    straightLineSnap = state.straightLineSnap,
                                                     onAddStroke = viewModel::addInkStroke,
                                                     onEraseAt = { pt -> viewModel.eraseStrokeAt(pageIdx, pt) },
                                                     onSelectOverlay = { id -> viewModel.setActivePdfPageIndex(pageIdx); viewModel.selectOverlay(id) },
@@ -1193,19 +1206,20 @@ fun EditorScreen(
                                                                                     onSelect = selectBlk,
                                                                                     figureNumber = figureNumbers[idx].coerceAtLeast(1),
                                                                                     maxHeightDp = printImgMaxHeightDp,
+                                                                                    onTransform = { ox, oy, wf -> viewModel.updateImageTransform(block.id, ox, oy, wf) },
                                                                                 )
                                                                                 is DocBlock.Divider -> DividerBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.PageBreak -> PageBreakBlockItem(isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                                                is DocBlock.Chart -> ChartBlockItem(block, isAct, pInk, pMuted, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                                                is DocBlock.Diagram -> DiagramBlockItem(block, isAct, pInk, pMuted, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
-                                                                                is DocBlock.Equation -> EquationBlockItem(block, isAct, pInk, pMuted, selectBlk) { showEquationEditor = block }
-                                                                                is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
+                                                                                is DocBlock.Chart -> ChartBlockItem(block, isAct, pInk, pMuted, selectBlk, { showChartEditor = block }, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateChartTransform(block.id, ox, oy, sc) }
+                                                                                is DocBlock.Diagram -> DiagramBlockItem(block, isAct, pInk, pMuted, selectBlk, { showDiagramEditor = block }, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateDiagramTransform(block.id, ox, oy, sc) }
+                                                                                is DocBlock.Equation -> EquationBlockItem(block, isAct, pInk, pMuted, selectBlk, { showEquationEditor = block }) { ox, oy, sc -> viewModel.updateEquationTransform(block.id, ox, oy, sc) }
+                                                                                is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, pMuted, selectBlk, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateQrTransform(block.id, ox, oy, sc) }
                                                                                 is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, pInk, pMuted, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, pInk, pMuted, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, pInk, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.SectionBreak -> SectionBreakBlockItem(block, isAct, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
-                                                                                is DocBlock.WordArt -> WordArtBlockItem(block, isAct, 1f, selectBlk, { t -> viewModel.updateWordArtText(block.id, t) }) { viewModel.deleteBlock(block.id) }
+                                                                                is DocBlock.WordArt -> WordArtBlockItem(block, isAct, 1f, selectBlk, { t -> viewModel.updateWordArtText(block.id, t) }, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateWordArtTransform(block.id, ox, oy, sc) }
                                                                                 is DocBlock.FormField -> FormFieldBlockItem(block, isAct, pInk, pMuted, selectBlk, { v -> viewModel.updateFormFieldValue(block.id, v) }) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.McqGroup -> McqGroupBlockItem(block, isAct, pInk, pMuted, 1f, selectBlk, { q -> viewModel.updateMcqQuestion(block.id, q) }) { viewModel.deleteBlock(block.id) }
                                                                                 is DocBlock.IndexBlock -> IndexBlockItem(block, state.document.blocks, isAct, pInk, pMuted, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -1246,9 +1260,19 @@ fun EditorScreen(
                                                                     Column(modifier = Modifier.fillMaxWidth()) {
                                                                         HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
                                                                         Spacer(Modifier.height(3.dp))
-                                                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                                            Text(pFtrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f))
-                                                                            if (pSetup.showPageNumbers) Text(pgLabel, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f))
+                                                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                                                            if (pFtrText.isNotBlank()) {
+                                                                                val ftrAlign = if (pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) Alignment.CenterEnd else Alignment.CenterStart
+                                                                                Text(pFtrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(ftrAlign))
+                                                                            }
+                                                                            if (pSetup.showPageNumbers) {
+                                                                                val pgAlign = when (pSetup.pageNumberAlign) {
+                                                                                    com.example.data.model.PageNumberAlign.LEFT -> Alignment.CenterStart
+                                                                                    com.example.data.model.PageNumberAlign.CENTER -> Alignment.Center
+                                                                                    com.example.data.model.PageNumberAlign.RIGHT -> Alignment.CenterEnd
+                                                                                }
+                                                                                Text(pgLabel, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(pgAlign))
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -1271,6 +1295,7 @@ fun EditorScreen(
                                                         activeInkColor = state.activeInkColor,
                                                         activeInkWidth = state.activeInkWidth,
                                                         activeInkOpacity = state.activeInkOpacity,
+                                                        straightLineSnap = state.straightLineSnap,
                                                         onAddStroke = viewModel::addInkStroke,
                                                         onEraseAt = { pt -> viewModel.eraseStrokeAt(pIdx, pt) },
                                                         onSelectOverlay = { id ->
@@ -1348,19 +1373,20 @@ fun EditorScreen(
                                         mutedInkColor = mutedInk,
                                         onSelect = selectBlk,
                                         figureNumber = figureNumbers[idx].coerceAtLeast(1),
+                                        onTransform = { ox, oy, wf -> viewModel.updateImageTransform(block.id, ox, oy, wf) },
                                     )
                                     is DocBlock.Divider -> DividerBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.PageBreak -> PageBreakBlockItem(isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
-                                    is DocBlock.Chart -> ChartBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showChartEditor = block }) { viewModel.deleteBlock(block.id) }
-                                    is DocBlock.Diagram -> DiagramBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showDiagramEditor = block }) { viewModel.deleteBlock(block.id) }
-                                    is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk) { showEquationEditor = block }
-                                    is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.Chart -> ChartBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showChartEditor = block }, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateChartTransform(block.id, ox, oy, sc) }
+                                    is DocBlock.Diagram -> DiagramBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showDiagramEditor = block }, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateDiagramTransform(block.id, ox, oy, sc) }
+                                    is DocBlock.Equation -> EquationBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showEquationEditor = block }) { ox, oy, sc -> viewModel.updateEquationTransform(block.id, ox, oy, sc) }
+                                    is DocBlock.CodeBlockQr -> QrBarcodeBlockItem(block, isAct, mutedInk, selectBlk, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateQrTransform(block.id, ox, oy, sc) }
                                     is DocBlock.CoverPage -> CoverPageBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { showCoverEditor = block }) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.TableOfContents -> TocBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.ListOfFigures -> ListOfFiguresBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, viewModel::jumpToBlock, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.Bibliography -> BibliographyBlockItem(block, citations, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.SectionBreak -> SectionBreakBlockItem(block, isAct, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
-                                    is DocBlock.WordArt -> WordArtBlockItem(block, isAct, state.zoomPercent, selectBlk, { t -> viewModel.updateWordArtText(block.id, t) }) { viewModel.deleteBlock(block.id) }
+                                    is DocBlock.WordArt -> WordArtBlockItem(block, isAct, state.zoomPercent, selectBlk, { t -> viewModel.updateWordArtText(block.id, t) }, { viewModel.deleteBlock(block.id) }) { ox, oy, sc -> viewModel.updateWordArtTransform(block.id, ox, oy, sc) }
                                     is DocBlock.FormField -> FormFieldBlockItem(block, isAct, inkColor, mutedInk, selectBlk, { v -> viewModel.updateFormFieldValue(block.id, v) }) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.McqGroup -> McqGroupBlockItem(block, isAct, inkColor, mutedInk, state.zoomPercent, selectBlk, { q -> viewModel.updateMcqQuestion(block.id, q) }) { viewModel.deleteBlock(block.id) }
                                     is DocBlock.IndexBlock -> IndexBlockItem(block, state.document.blocks, isAct, inkColor, mutedInk, selectBlk) { viewModel.deleteBlock(block.id) }
@@ -1392,6 +1418,11 @@ fun EditorScreen(
                 val selectedInlineEquation = remember(state.document.blocks, state.activeBlockId, selectedOverlay) {
                     if (selectedOverlay == null) {
                         state.document.blocks.firstOrNull { it.id == state.activeBlockId } as? DocBlock.Equation
+                    } else null
+                }
+                val selectedInlineTable = remember(state.document.blocks, state.activeBlockId, selectedOverlay) {
+                    if (selectedOverlay == null) {
+                        state.document.blocks.firstOrNull { it.id == state.activeBlockId } as? DocBlock.Table
                     } else null
                 }
 
@@ -1449,6 +1480,15 @@ fun EditorScreen(
                         onPinEquationToFlow = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
                             { viewModel.pinEquationOverlayToFlow(selectedOverlay.id) }
                         } else null,
+                        onAutoFitEquation = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
+                            { viewModel.autoFitEquationOverlay(selectedOverlay.id) }
+                        } else null,
+                        onAlignToPage = { mode -> viewModel.alignOverlayToPage(selectedOverlay.id, mode) },
+                        hasCopiedOverlayStyle = state.copiedOverlayStyle != null,
+                        onCopyStyle = { viewModel.copyOverlayStyle(selectedOverlay) },
+                        onPasteStyle = { viewModel.pasteOverlayStyle(selectedOverlay.id) },
+                        onOpenStrokePalette = { paletteDialogMode = "STROKE" },
+                        onOpenFillPalette = { paletteDialogMode = "FILL" },
                         modifier = Modifier.testTag("overlay_action_mini_bar"),
                     )
                 } else if (selectedInlineImage != null && state.viewMode != EditorViewMode.READING) {
@@ -1466,6 +1506,8 @@ fun EditorScreen(
                         onCrop = { cropBlockTarget = selectedInlineImage },
                         onDelete = { viewModel.deleteBlock(selectedInlineImage.id) },
                         onClose = viewModel::clearActiveBlock,
+                        onMaskChange = { ms -> viewModel.setImageMaskShape(selectedInlineImage.id, ms) },
+                        onResetOffset = { viewModel.updateImageTransform(selectedInlineImage.id, 0f, 0f, selectedInlineImage.widthFraction) },
                         modifier = Modifier.testTag("inline_image_action_panel"),
                     )
                 } else if (selectedInlineEquation != null && state.viewMode != EditorViewMode.READING) {
@@ -1491,14 +1533,42 @@ fun EditorScreen(
                         },
                         onDelete = { viewModel.deleteBlock(selectedInlineEquation.id) },
                         onClose = viewModel::clearActiveBlock,
+                        isPinnedFormula = state.pinnedFormulas.contains(selectedInlineEquation.formula.trim()),
+                        onTogglePinFormula = { viewModel.togglePinFormula(selectedInlineEquation.formula) },
+                        onOpenInkPalette = { paletteDialogMode = "EQ_INK" },
                         modifier = Modifier.testTag("equation_action_panel"),
+                    )
+                } else if (selectedInlineTable != null && state.viewMode != EditorViewMode.READING) {
+                    TableQuickBar(
+                        block = selectedInlineTable,
+                        onAddRow = { viewModel.addTableRow(selectedInlineTable.id) },
+                        onAddCol = { viewModel.addTableColumn(selectedInlineTable.id) },
+                        onMergeCells = { viewModel.tableMergeLastDataRow(selectedInlineTable.id) },
+                        onUnmergeAll = { viewModel.tableUnmergeAllRows(selectedInlineTable.id) },
+                        onRowHeightChange = { h -> viewModel.tableSetRowHeight(selectedInlineTable.id, h) },
+                        onBorderWidthChange = { w -> viewModel.tableSetBorderWidth(selectedInlineTable.id, w) },
+                        onToggleZebra = { viewModel.tableToggleZebra(selectedInlineTable.id) },
+                        onCycleStyle = { viewModel.cycleTableStyle(selectedInlineTable.id) },
+                        onSortCol = { viewModel.sortTable(selectedInlineTable.id, 0, true) },
+                        onInsertFormula = { fn -> viewModel.tableInsertFormulaIntoLastRow(selectedInlineTable.id, fn) },
+                        onDeleteTable = { viewModel.deleteBlock(selectedInlineTable.id) },
+                        onClose = viewModel::clearActiveBlock,
+                        modifier = Modifier.testTag("table_quick_bar"),
                     )
                 }
 
                 // Quick Undo / Redo / Page-Jump / Zoom Floating Pill (unified real page count!)
-                if (!state.ribbonExpanded && selectedOverlay == null && selectedInlineImage == null && selectedInlineEquation == null && state.viewMode != EditorViewMode.READING) {
+                if (!state.ribbonExpanded && selectedOverlay == null && selectedInlineImage == null && selectedInlineEquation == null && selectedInlineTable == null && state.viewMode != EditorViewMode.READING) {
                     val totalPages = unifiedTotalPages
                     val curPage = (clampedActivePageIdx + 1).coerceIn(1, totalPages)
+                    if (totalPages > 3) {
+                        androidx.compose.material3.Slider(
+                            value = curPage.toFloat(),
+                            onValueChange = { v -> viewModel.jumpToPageNumber(v.toInt().coerceIn(1, totalPages), pageSlices) },
+                            valueRange = 1f..totalPages.toFloat(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -1610,6 +1680,12 @@ fun EditorScreen(
                         onOpenEnvelopes = { showEnvelopes = true },
                         onOpenImmersiveReader = { showImmersiveReader = true },
                         onExportGalleryBatch = { viewModel.exportPagesToGallery(asJpg = false) },
+                        onOpenQuickTools = { showQuickTools = true },
+                        onOpenCalculator = { showCalculator = true },
+                        onOpenScratchpad = { showScratchpad = true },
+                        onOpenBackups = { viewModel.loadBackupSnapshots(); showBackups = true },
+                        onExportInkPng = { inkPngExportLauncher.launch("${state.document.title.ifBlank { "drawing" }}_ink_p${state.activePdfPageIndex + 1}.png") },
+                        onOpenInkColorPalette = { paletteDialogMode = "PEN" },
                     )
                 } else {
                     Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
@@ -1914,6 +1990,25 @@ fun EditorScreen(
             },
         )
     }
+
+    StudioProDialogsHost(
+        state = state,
+        viewModel = viewModel,
+        paletteDialogMode = paletteDialogMode,
+        onDismissPalette = { paletteDialogMode = null },
+        showCalculator = showCalculator,
+        onDismissCalculator = { showCalculator = false },
+        showQuickTools = showQuickTools,
+        onDismissQuickTools = { showQuickTools = false },
+        onOpenCalculatorFromTools = { showQuickTools = false; showCalculator = true },
+        onOpenSnippetsFromTools = { showQuickTools = false; showSnippets = true },
+        onOpenScratchpadFromTools = { showQuickTools = false; showScratchpad = true },
+        onOpenBackupsFromTools = { showQuickTools = false; viewModel.loadBackupSnapshots(); showBackups = true },
+        showScratchpad = showScratchpad,
+        onDismissScratchpad = { showScratchpad = false },
+        showBackups = showBackups,
+        onDismissBackups = { showBackups = false },
+    )
 }
 
 @Composable

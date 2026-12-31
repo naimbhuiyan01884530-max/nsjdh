@@ -74,17 +74,31 @@ fun ChartBlockItem(
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onTransform: (offsetXDp: Float, offsetYDp: Float, scale: Float) -> Unit = { _, _, _ -> },
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = inkColor.copy(alpha = 0.03f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) primary else mutedInkColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onSelect),
+    val safeScale = block.blockScale.coerceIn(0.45f, 1.5f)
+    InlineMovableResizableWrapper(
+        isActive = isActive,
+        offsetXDp = block.offsetXDp,
+        offsetYDp = block.offsetYDp,
+        scaleValue = safeScale,
+        scaleMin = 0.45f,
+        scaleMax = 1.5f,
+        onMoveChange = { ox, oy -> onTransform(ox, oy, safeScale) },
+        onScaleChange = { sc -> onTransform(block.offsetXDp, block.offsetYDp, sc) },
+        onResetTransform = { onTransform(0f, 0f, 1f) },
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = inkColor.copy(alpha = 0.03f),
+            modifier = Modifier
+                .fillMaxWidth(safeScale.coerceAtMost(1f))
+                .align(Alignment.Center)
+                .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) primary else mutedInkColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                .clickable(onClick = onSelect),
+        ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(block.title, style = MaterialTheme.typography.titleSmall, color = inkColor, modifier = Modifier.weight(1f))
@@ -188,6 +202,7 @@ fun ChartBlockItem(
                 }
             }
         }
+        }
     }
 }
 
@@ -200,17 +215,31 @@ fun DiagramBlockItem(
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onTransform: (offsetXDp: Float, offsetYDp: Float, scale: Float) -> Unit = { _, _, _ -> },
 ) {
     val accent = Color(block.accentArgb)
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = inkColor.copy(alpha = 0.03f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) MaterialTheme.colorScheme.primary else mutedInkColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onSelect),
+    val safeScale = block.blockScale.coerceIn(0.45f, 1.5f)
+    InlineMovableResizableWrapper(
+        isActive = isActive,
+        offsetXDp = block.offsetXDp,
+        offsetYDp = block.offsetYDp,
+        scaleValue = safeScale,
+        scaleMin = 0.45f,
+        scaleMax = 1.5f,
+        onMoveChange = { ox, oy -> onTransform(ox, oy, safeScale) },
+        onScaleChange = { sc -> onTransform(block.offsetXDp, block.offsetYDp, sc) },
+        onResetTransform = { onTransform(0f, 0f, 1f) },
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = inkColor.copy(alpha = 0.03f),
+            modifier = Modifier
+                .fillMaxWidth(safeScale.coerceAtMost(1f))
+                .align(Alignment.Center)
+                .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) MaterialTheme.colorScheme.primary else mutedInkColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                .clickable(onClick = onSelect),
+        ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${block.title}  •  ${block.diagramType.label}", style = MaterialTheme.typography.titleSmall, color = inkColor, modifier = Modifier.weight(1f))
@@ -276,6 +305,7 @@ fun DiagramBlockItem(
                 }
             }
         }
+        }
     }
 }
 
@@ -287,10 +317,13 @@ fun EquationBlockItem(
     mutedInkColor: Color,
     onSelect: () -> Unit,
     onDoubleTapEdit: () -> Unit = {},
+    onTransform: (offsetXDp: Float, offsetYDp: Float, scale: Float) -> Unit = { _, _, _ -> },
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val effectiveInk = block.inkColorArgb?.let { Color(it) } ?: inkColor
-    val baseSp = (if (block.isCompact) 14.5f else 17.5f) * block.scale.coerceIn(0.6f, 2.0f)
+    val safeScale = block.scale.coerceIn(0.35f, 3.5f)
+    val baseSp = (if (block.isCompact) 14.5f else 17.5f) * safeScale
+    val borderW = block.borderWidthDp.coerceIn(0.3f, 8f).dp
     val horizAlign = when (block.align) {
         EquationAlign.LEFT -> Alignment.Start
         EquationAlign.CENTER -> Alignment.CenterHorizontally
@@ -302,14 +335,14 @@ fun EquationBlockItem(
         EquationAlign.RIGHT -> Arrangement.End
     }
     val hasBox = block.boxStyle != EquationBoxStyle.NONE
-    val outerPadV = if (block.isCompact) 2.dp else 5.dp
+    val outerPadV = if (block.tightPadding) 0.dp else if (block.isCompact) 2.dp else 5.dp
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = outerPadV),
     ) {
-        val innerMaxW = (maxWidth.value - if (hasBox) 24f else 8f).coerceAtLeast(120f)
+        val innerMaxW = (maxWidth.value - if (hasBox && !block.tightPadding) 24f else 4f).coerceAtLeast(80f)
         val boxMod = when (block.boxStyle) {
             EquationBoxStyle.NONE -> Modifier
             EquationBoxStyle.SOFT_CARD -> Modifier
@@ -317,11 +350,11 @@ fun EquationBlockItem(
                 .background(primary.copy(alpha = 0.06f))
             EquationBoxStyle.THIN_BORDER -> Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .border(0.9.dp, primary.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
+                .border(borderW, primary.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             EquationBoxStyle.HIGHLIGHT_TINT -> Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(primary.copy(alpha = 0.11f))
-                .border(0.8.dp, primary.copy(alpha = 0.34f), RoundedCornerShape(8.dp))
+                .border(borderW, primary.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
             EquationBoxStyle.LEFT_ACCENT -> Modifier
                 .clip(RoundedCornerShape(4.dp))
                 .background(primary.copy(alpha = 0.05f))
@@ -334,45 +367,67 @@ fun EquationBlockItem(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = rowArrangement,
         ) {
-            Box(
-                modifier = Modifier
-                    .then(boxMod)
-                    .then(activeRing)
-                    .clickable(onClick = onSelect)
-                    .padding(
-                        horizontal = if (hasBox) 12.dp else if (isActive) 6.dp else 2.dp,
-                        vertical = if (hasBox) (if (block.isCompact) 6.dp else 10.dp) else if (isActive) 4.dp else 1.dp,
-                    ),
+            InlineMovableResizableWrapper(
+                isActive = isActive,
+                offsetXDp = block.offsetXDp,
+                offsetYDp = block.offsetYDp,
+                scaleValue = safeScale,
+                scaleMin = 0.35f,
+                scaleMax = 3.5f,
+                onMoveChange = { ox, oy -> onTransform(ox, oy, safeScale) },
+                onScaleChange = { sc -> onTransform(block.offsetXDp, block.offsetYDp, sc) },
+                onResetTransform = { onTransform(0f, 0f, 1f) },
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (block.boxStyle == EquationBoxStyle.LEFT_ACCENT) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(primary),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Column(horizontalAlignment = horizAlign) {
-                        if (block.label.isNotBlank()) {
-                            Text(
-                                text = block.label,
-                                fontSize = (12.5f * block.scale.coerceIn(0.8f, 1.3f)).sp,
-                                color = mutedInkColor,
-                                modifier = Modifier.padding(bottom = 2.dp),
+                Box(
+                    modifier = Modifier
+                        .then(boxMod)
+                        .then(activeRing)
+                        .clickable(onClick = onSelect)
+                        .padding(
+                            horizontal = when {
+                                block.tightPadding -> 2.dp
+                                hasBox -> 12.dp
+                                isActive -> 4.dp
+                                else -> 1.dp
+                            },
+                            vertical = when {
+                                block.tightPadding -> 1.dp
+                                hasBox -> if (block.isCompact) 6.dp else 10.dp
+                                isActive -> 2.dp
+                                else -> 1.dp
+                            },
+                        ),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (block.boxStyle == EquationBoxStyle.LEFT_ACCENT) {
+                            Box(
+                                modifier = Modifier
+                                    .width((borderW.value.coerceAtLeast(2f)).dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(primary),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Column(horizontalAlignment = horizAlign) {
+                            if (block.label.isNotBlank()) {
+                                Text(
+                                    text = block.label,
+                                    fontSize = (12.5f * safeScale.coerceIn(0.6f, 1.5f)).sp,
+                                    color = mutedInkColor,
+                                    modifier = Modifier.padding(bottom = 2.dp),
+                                )
+                            }
+                            MathEquationView(
+                                formula = block.formula,
+                                color = effectiveInk,
+                                fontSizeSp = baseSp,
+                                align = block.align,
+                                autoWrap = block.autoWrap,
+                                maxWidthDp = innerMaxW,
+                                wrapContentWidth = true,
                             )
                         }
-                        MathEquationView(
-                            formula = block.formula,
-                            color = effectiveInk,
-                            fontSizeSp = baseSp,
-                            align = block.align,
-                            autoWrap = block.autoWrap,
-                            maxWidthDp = innerMaxW,
-                            wrapContentWidth = true,
-                        )
                     }
                 }
             }
@@ -387,6 +442,7 @@ fun QrBarcodeBlockItem(
     mutedInkColor: Color,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
+    onTransform: (offsetXDp: Float, offsetYDp: Float, scale: Float) -> Unit = { _, _, _ -> },
 ) {
     var bmp by remember(block.payload, block.isQr) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(block.payload, block.isQr) {
@@ -395,31 +451,46 @@ fun QrBarcodeBlockItem(
             else BarcodeQrEngine.generateCode128Bitmap(block.payload, 130, 3)
         }
     }
+    val safeScale = block.blockScale.coerceIn(0.45f, 1.8f)
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .clickable(onClick = onSelect),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        bmp?.let { b ->
-            Image(
-                bitmap = b.asImageBitmap(),
-                contentDescription = if (block.isQr) "QR Code" else "Barcode",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .let { if (block.isQr) it.size(138.dp) else it.fillMaxWidth(0.76f).height(82.dp) }
-                    .clip(RoundedCornerShape(6.dp))
-                    .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) MaterialTheme.colorScheme.primary else mutedInkColor.copy(alpha = 0.25f), RoundedCornerShape(6.dp)),
-            )
-        }
-        if (block.caption.isNotBlank()) {
-            Text(block.caption, fontSize = 11.5.sp, color = mutedInkColor, modifier = Modifier.padding(top = 4.dp))
-        }
-        if (isActive) {
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Outlined.DeleteOutline, "Delete code", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        InlineMovableResizableWrapper(
+            isActive = isActive,
+            offsetXDp = block.offsetXDp,
+            offsetYDp = block.offsetYDp,
+            scaleValue = safeScale,
+            scaleMin = 0.45f,
+            scaleMax = 1.8f,
+            onMoveChange = { ox, oy -> onTransform(ox, oy, safeScale) },
+            onScaleChange = { sc -> onTransform(block.offsetXDp, block.offsetYDp, sc) },
+            onResetTransform = { onTransform(0f, 0f, 1f) },
+        ) {
+            Column(
+                modifier = Modifier.clickable(onClick = onSelect),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                bmp?.let { b ->
+                    Image(
+                        bitmap = b.asImageBitmap(),
+                        contentDescription = if (block.isQr) "QR Code" else "Barcode",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .let {
+                                if (block.isQr) it.size((138f * safeScale).coerceIn(58f, 260f).dp)
+                                else it.width((240f * safeScale).coerceIn(110f, 340f).dp).height((82f * safeScale).coerceIn(42f, 140f).dp)
+                            }
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(if (isActive) 1.5.dp else 0.7.dp, if (isActive) MaterialTheme.colorScheme.primary else mutedInkColor.copy(alpha = 0.25f), RoundedCornerShape(6.dp)),
+                    )
+                }
+                if (block.caption.isNotBlank()) {
+                    Text(block.caption, fontSize = 11.5.sp, color = mutedInkColor, modifier = Modifier.padding(top = 4.dp))
+                }
+                if (isActive) {
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Outlined.DeleteOutline, "Delete code", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
     }

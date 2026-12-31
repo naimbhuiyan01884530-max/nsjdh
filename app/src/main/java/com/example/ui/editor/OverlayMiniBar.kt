@@ -82,8 +82,13 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.FormatPaint
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.WrapText
 import androidx.compose.material3.FilterChip
+import com.example.data.model.ArrowHeadStyle
 import com.example.data.model.DocAlign
 import com.example.data.model.DocBlock
 import com.example.data.model.EquationAlign
@@ -91,8 +96,11 @@ import com.example.data.model.EquationBoxStyle
 import com.example.data.model.ImageFilterMode
 import com.example.data.model.ImageFrameStyle
 import com.example.data.model.OverlayKind
+import com.example.data.model.OverlayMaskShape
 import com.example.data.model.PageOverlayItem
+import com.example.data.model.StrokeDashStyle
 import com.example.ui.i18n.LocalUiStrings
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val OverlaySwatches = listOf(
@@ -125,6 +133,13 @@ fun OverlayActionMiniBar(
     onCrop: (() -> Unit)? = null,
     onEditEquationOverlay: (() -> Unit)? = null,
     onPinEquationToFlow: (() -> Unit)? = null,
+    onAutoFitEquation: (() -> Unit)? = null,
+    onAlignToPage: ((String) -> Unit)? = null,
+    hasCopiedOverlayStyle: Boolean = false,
+    onCopyStyle: (() -> Unit)? = null,
+    onPasteStyle: (() -> Unit)? = null,
+    onOpenStrokePalette: (() -> Unit)? = null,
+    onOpenFillPalette: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
@@ -206,6 +221,9 @@ fun OverlayActionMiniBar(
                 if (item.kind == OverlayKind.IMAGE && item.fileName != null && onCrop != null) {
                     LabeledOverlayChip(Icons.Outlined.Crop, "Crop", modifier = Modifier.weight(1f), onClick = onCrop)
                 }
+                if (item.kind == OverlayKind.EQUATION && onAutoFitEquation != null) {
+                    LabeledOverlayChip(Icons.Outlined.AutoFixHigh, "Auto-Fit", modifier = Modifier.weight(1f), onClick = onAutoFitEquation)
+                }
                 if (item.kind == OverlayKind.EQUATION && onPinEquationToFlow != null) {
                     LabeledOverlayChip(Icons.Outlined.PushPin, "Pin", modifier = Modifier.weight(1f), onClick = onPinEquationToFlow)
                 }
@@ -228,43 +246,59 @@ fun OverlayActionMiniBar(
                 )
             }
 
-            // Secondary actions row: Lock, Flip H, Flip V, Aspect Lock + Fine Nudge D-Pad
+            // Secondary actions row: Lock, Flip H, Flip V, Aspect Lock, Format Painter + Fine Nudge D-Pad
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MiniBarButton(
-                        icon = if (item.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                        desc = if (item.locked) s.unlock else s.lock,
-                        active = item.locked,
-                        onClick = { onUpdate(item.copy(locked = !item.locked)) },
+                MiniBarButton(
+                    icon = if (item.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                    desc = if (item.locked) s.unlock else s.lock,
+                    active = item.locked,
+                    onClick = { onUpdate(item.copy(locked = !item.locked)) },
+                )
+                MiniBarButton(Icons.Outlined.Flip, "Flip H", active = item.flipH) { onUpdate(item.copy(flipH = !item.flipH)) }
+                TextButton(onClick = { onUpdate(item.copy(flipV = !item.flipV)) }) {
+                    Text(
+                        "Flip V",
+                        fontSize = 11.5.sp,
+                        fontWeight = if (item.flipV) FontWeight.Bold else FontWeight.Medium,
+                        color = if (item.flipV) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )
-                    MiniBarButton(Icons.Outlined.Flip, "Flip H", active = item.flipH) { onUpdate(item.copy(flipH = !item.flipH)) }
-                    TextButton(onClick = { onUpdate(item.copy(flipV = !item.flipV)) }) {
-                        Text(
-                            "Flip V",
-                            fontSize = 11.5.sp,
-                            fontWeight = if (item.flipV) FontWeight.Bold else FontWeight.Medium,
-                            color = if (item.flipV) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    MiniBarButton(Icons.Outlined.AspectRatio, "Aspect lock", active = item.aspectLocked) {
-                        onUpdate(item.copy(aspectLocked = !item.aspectLocked))
-                    }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onNudge(-0.01f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Nudge left", modifier = Modifier.size(19.dp)) }
-                    IconButton(onClick = { onNudge(0f, -0.01f) }) { Icon(Icons.Outlined.KeyboardArrowUp, "Nudge up", modifier = Modifier.size(19.dp)) }
-                    IconButton(onClick = { onNudge(0f, 0.01f) }) { Icon(Icons.Outlined.KeyboardArrowDown, "Nudge down", modifier = Modifier.size(19.dp)) }
-                    IconButton(onClick = { onNudge(0.01f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Nudge right", modifier = Modifier.size(19.dp)) }
+                MiniBarButton(Icons.Outlined.AspectRatio, "Aspect lock", active = item.aspectLocked) {
+                    onUpdate(item.copy(aspectLocked = !item.aspectLocked))
+                }
+                if (onCopyStyle != null) {
+                    MiniBarButton(Icons.Outlined.FormatPaint, "Copy style", active = false, onClick = onCopyStyle)
+                }
+                if (hasCopiedOverlayStyle && onPasteStyle != null) {
+                    FilterChip(selected = true, onClick = onPasteStyle, label = { Text("Paste Style", fontSize = 10.sp) })
+                }
+                IconButton(onClick = { onNudge(-0.01f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Nudge left", modifier = Modifier.size(19.dp)) }
+                IconButton(onClick = { onNudge(0f, -0.01f) }) { Icon(Icons.Outlined.KeyboardArrowUp, "Nudge up", modifier = Modifier.size(19.dp)) }
+                IconButton(onClick = { onNudge(0f, 0.01f) }) { Icon(Icons.Outlined.KeyboardArrowDown, "Nudge down", modifier = Modifier.size(19.dp)) }
+                IconButton(onClick = { onNudge(0.01f, 0f) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Nudge right", modifier = Modifier.size(19.dp)) }
+            }
+
+            // 6-way Page Align bar
+            if (onAlignToPage != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Align:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf("LEFT" to "Left", "HCENTER" to "H-Ctr", "RIGHT" to "Right", "TOP" to "Top", "VCENTER" to "V-Ctr", "BOTTOM" to "Bottom").forEach { (key, lbl) ->
+                        FilterChip(selected = false, onClick = { onAlignToPage(key) }, label = { Text(lbl, fontSize = 10.5.sp) })
+                    }
                 }
             }
 
             HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-            // Opacity Slider (always directly visible — no hidden expand toggle!)
+            // Overall Opacity Slider
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -275,19 +309,112 @@ fun OverlayActionMiniBar(
                 Slider(
                     value = item.opacity,
                     onValueChange = { onUpdate(item.copy(opacity = it)) },
-                    valueRange = 0.1f..1f,
+                    valueRange = 0.05f..1f,
                     modifier = Modifier.weight(1f),
                 )
             }
 
-            // Stroke / Fill Color Swatches (shown directly when object supports colors)
+            // Universal Thickness (5 presets + continuous slider)
+            if (item.kind != OverlayKind.IMAGE && item.kind != OverlayKind.SIGNATURE) {
+                ThicknessControlRow(
+                    label = "Stroke:",
+                    value = item.strokeWidthDp,
+                    valueRange = 0f..14f,
+                    presets = listOf(0.5f, 1.5f, 3f, 6f, 10f),
+                    unitSuffix = "dp",
+                    onValueChange = { onUpdate(item.copy(strokeWidthDp = it)) },
+                )
+            }
+
+            // Dash style + Shadow + Arrowheads + Masks
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = item.hasShadow,
+                    onClick = { onUpdate(item.copy(hasShadow = !item.hasShadow)) },
+                    label = { Text("Shadow", fontSize = 11.sp) },
+                )
+                if (item.kind == OverlayKind.EQUATION) {
+                    FilterChip(
+                        selected = item.tightFit,
+                        onClick = { onUpdate(item.copy(tightFit = !item.tightFit)) },
+                        label = { Text("Tight Fit", fontSize = 11.sp) },
+                    )
+                }
+                if (item.kind != OverlayKind.IMAGE && item.kind != OverlayKind.SIGNATURE && item.kind != OverlayKind.WORDART) {
+                    StrokeDashStyle.entries.forEach { ds ->
+                        FilterChip(
+                            selected = item.dashStyle == ds,
+                            onClick = { onUpdate(item.copy(dashStyle = ds)) },
+                            label = { Text(ds.label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+                if (item.kind == OverlayKind.ARROW) {
+                    ArrowHeadStyle.entries.forEach { aStyle ->
+                        FilterChip(
+                            selected = item.arrowStyle == aStyle,
+                            onClick = { onUpdate(item.copy(arrowStyle = aStyle)) },
+                            label = { Text(aStyle.label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+            }
+
+            // Clip Mask chips for photos, signatures, rectangles, and rounded rects
+            if (item.kind in setOf(OverlayKind.IMAGE, OverlayKind.SIGNATURE, OverlayKind.RECT, OverlayKind.ROUNDED_RECT)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Mask:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OverlayMaskShape.entries.forEach { m ->
+                        FilterChip(
+                            selected = item.maskShape == m,
+                            onClick = { onUpdate(item.copy(maskShape = m)) },
+                            label = { Text(m.label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+            }
+
+            // Corner radius slider for box-like shapes
+            if (item.kind in setOf(OverlayKind.RECT, OverlayKind.ROUNDED_RECT, OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT, OverlayKind.EQUATION, OverlayKind.IMAGE)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Corner", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${item.cornerRadiusDp.roundToInt()}dp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(34.dp))
+                    Slider(
+                        value = item.cornerRadiusDp,
+                        onValueChange = { onUpdate(item.copy(cornerRadiusDp = it)) },
+                        valueRange = 0f..32f,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Stroke / Fill Color Swatches + Full Palette Picker + Independent 0%-100% Fill Opacity
             if (supportsColors) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Outlined.Palette, "Color", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onOpenStrokePalette != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenStrokePalette,
+                            label = { Text("Stroke", fontSize = 11.sp) },
+                        )
+                    }
                     OverlaySwatches.forEach { argb ->
                         val selected = item.strokeArgb == argb
                         Box(
@@ -301,7 +428,13 @@ fun OverlayActionMiniBar(
                         )
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text("Fill:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onOpenFillPalette != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenFillPalette,
+                            label = { Text("Fill Color", fontSize = 11.sp) },
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -312,20 +445,25 @@ fun OverlayActionMiniBar(
                             .clickable { onUpdate(item.copy(fillArgb = 0x00000000)) },
                         contentAlignment = Alignment.Center,
                     ) { Text("×", fontSize = 12.sp) }
-                    OverlaySwatches.take(5).forEach { argb ->
-                        val tintFill = Color(argb).copy(alpha = 0.25f)
-                        val argbFill = android.graphics.Color.argb(64, android.graphics.Color.red(argb), android.graphics.Color.green(argb), android.graphics.Color.blue(argb))
+                    OverlaySwatches.forEach { argb ->
+                        // Default to 100% SOLID fill (alpha = 255) — user controls exact transparency via Fill Opacity slider below!
+                        val solidFill = android.graphics.Color.argb(255, android.graphics.Color.red(argb), android.graphics.Color.green(argb), android.graphics.Color.blue(argb))
+                        val isSel = item.fillArgb == solidFill
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(tintFill)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                .clickable { onUpdate(item.copy(fillArgb = argbFill)) },
+                                .background(Color(solidFill))
+                                .border(if (isSel) 2.5.dp else 1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable { onUpdate(item.copy(fillArgb = solidFill)) },
                         )
                     }
                 }
+                FillOpacityControlRow(
+                    fillArgb = item.fillArgb,
+                    onFillArgbChange = { newFill -> onUpdate(item.copy(fillArgb = newFill)) },
+                )
             }
         }
     }
@@ -489,6 +627,8 @@ fun InlineImageActionPanel(
     onCrop: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
+    onMaskChange: ((OverlayMaskShape) -> Unit)? = null,
+    onResetOffset: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
@@ -641,6 +781,31 @@ fun InlineImageActionPanel(
                     onClick = onToggleAutoFigure,
                     label = { Text("Fig #", fontSize = 11.sp, maxLines = 1) },
                 )
+                if ((abs(block.offsetXDp) > 0.5f || abs(block.offsetYDp) > 0.5f) && onResetOffset != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onResetOffset,
+                        label = { Text("Reset Pos", fontSize = 11.sp, maxLines = 1) },
+                    )
+                }
+            }
+
+            // Clip Mask Shape row (None, Rounded, Circle, Pill, Diamond)
+            if (onMaskChange != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Mask:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OverlayMaskShape.entries.forEach { m ->
+                        FilterChip(
+                            selected = block.maskShape == m,
+                            onClick = { onMaskChange(m) },
+                            label = { Text(m.label, fontSize = 11.sp, maxLines = 1) },
+                        )
+                    }
+                }
             }
 
             // Caption field
@@ -683,6 +848,9 @@ fun EquationActionPanel(
     onExportPng: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
+    isPinnedFormula: Boolean = false,
+    onTogglePinFormula: (() -> Unit)? = null,
+    onOpenInkPalette: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
@@ -722,11 +890,21 @@ fun EquationActionPanel(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                    IconButton(onClick = { onUpdate(block.copy(scale = (block.scale - 0.1f).coerceIn(0.6f, 2.0f))) }) {
+                    IconButton(onClick = { onUpdate(block.copy(scale = (block.scale - 0.1f).coerceIn(0.35f, 3.5f))) }) {
                         Icon(Icons.Outlined.Remove, "Smaller equation", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { onUpdate(block.copy(scale = (block.scale + 0.1f).coerceIn(0.6f, 2.0f))) }) {
+                    IconButton(onClick = { onUpdate(block.copy(scale = (block.scale + 0.1f).coerceIn(0.35f, 3.5f))) }) {
                         Icon(Icons.Outlined.Add, "Larger equation", modifier = Modifier.size(18.dp))
+                    }
+                    if (onTogglePinFormula != null) {
+                        IconButton(onClick = onTogglePinFormula) {
+                            Icon(
+                                if (isPinnedFormula) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                                "Favorite formula",
+                                tint = if (isPinnedFormula) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
                 IconButton(onClick = onClose, modifier = Modifier.testTag("equation_panel_close")) {
@@ -790,12 +968,17 @@ fun EquationActionPanel(
                 TextButton(onClick = onCopyUnicode) { Text("Unicode", fontSize = 11.5.sp) }
             }
 
-            // Box style chips (Clean = default borderless!)
+            // Box style chips (Clean = default borderless!) + Tight Zero-Pad
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                FilterChip(
+                    selected = block.tightPadding,
+                    onClick = { onUpdate(block.copy(tightPadding = !block.tightPadding)) },
+                    label = { Text("Tight Fit", fontSize = 11.sp, maxLines = 1) },
+                )
                 EquationBoxStyle.entries.forEach { st ->
                     FilterChip(
                         selected = block.boxStyle == st,
@@ -805,12 +988,50 @@ fun EquationActionPanel(
                 }
             }
 
-            // Ink color swatches
+            // Quick size presets
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf("Mini" to 0.55f, "Small" to 0.78f, "100%" to 1.0f, "Large" to 1.35f, "Display" to 1.8f, "Huge" to 2.5f).forEach { (lbl, sc) ->
+                    FilterChip(
+                        selected = abs(block.scale - sc) < 0.06f,
+                        onClick = { onUpdate(block.copy(scale = sc)) },
+                        label = { Text(lbl, fontSize = 10.5.sp, maxLines = 1) },
+                    )
+                }
+                if (abs(block.offsetXDp) > 0.5f || abs(block.offsetYDp) > 0.5f) {
+                    TextButton(onClick = { onUpdate(block.copy(offsetXDp = 0f, offsetYDp = 0f)) }) {
+                        Text("Reset Pos", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            // Border / Stroke Thickness slider + presets
+            ThicknessControlRow(
+                label = "Border:",
+                value = block.borderWidthDp,
+                valueRange = 0.3f..8f,
+                presets = listOf(0.5f, 1.0f, 1.8f, 3.0f, 5.0f),
+                unitSuffix = "dp",
+                onValueChange = { onUpdate(block.copy(borderWidthDp = it)) },
+            )
+
+            // Ink color swatches + Full Palette trigger
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onOpenInkPalette != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenInkPalette,
+                        leadingIcon = { Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(14.dp)) },
+                        label = { Text("Palette", fontSize = 11.sp) },
+                    )
+                }
                 EquationColorSwatches.forEach { (name, argb) ->
                     val selected = block.inkColorArgb == argb
                     Box(

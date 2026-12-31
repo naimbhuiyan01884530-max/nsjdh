@@ -19,12 +19,15 @@ import android.os.ParcelFileDescriptor
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.LruCache
+import com.example.data.model.ArrowHeadStyle
 import com.example.data.model.DocBlock
 import com.example.data.model.InkStroke
 import com.example.data.model.InkTool
 import com.example.data.model.OverlayKind
+import com.example.data.model.OverlayMaskShape
 import com.example.data.model.PageOverlayItem
 import com.example.data.model.PdfPageTransform
+import com.example.data.model.StrokeDashStyle
 import com.example.data.model.WordDocument
 import com.example.data.util.ImageHelper
 import kotlinx.coroutines.Dispatchers
@@ -381,11 +384,44 @@ object PdfStudioEngine {
                 this.alpha = if ((o.fillArgb ushr 24) == 0) 0 else minOf(alpha, o.fillArgb ushr 24)
                 style = Paint.Style.FILL
             }
+            val swPt = o.strokeWidthDp.coerceAtLeast(0.4f)
             val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = o.strokeArgb
                 this.alpha = alpha
-                strokeWidth = o.strokeWidthDp
+                strokeWidth = swPt
                 style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                pathEffect = when (o.dashStyle) {
+                    StrokeDashStyle.SOLID -> null
+                    StrokeDashStyle.DASHED -> DashPathEffect(floatArrayOf(maxOf(8f, swPt * 3.5f), maxOf(5f, swPt * 2.2f)), 0f)
+                    StrokeDashStyle.DOTTED -> DashPathEffect(floatArrayOf(maxOf(1.5f, swPt * 0.9f), maxOf(4f, swPt * 2.2f)), 0f)
+                }
+            }
+            val crPt = o.cornerRadiusDp.coerceIn(0f, 32f)
+            if (o.hasShadow) {
+                val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(46, 0, 0, 0)
+                }
+                canvas.drawRoundRect(RectF(rect.left + 2f, rect.top + 3f, rect.right + 2f, rect.bottom + 4f), crPt, crPt, shadowP)
+            }
+            if (o.maskShape != OverlayMaskShape.NONE) {
+                val clipP = Path().apply {
+                    when (o.maskShape) {
+                        OverlayMaskShape.ROUNDED -> addRoundRect(rect, crPt.coerceAtLeast(4f), crPt.coerceAtLeast(4f), Path.Direction.CW)
+                        OverlayMaskShape.CIRCLE -> addOval(rect, Path.Direction.CW)
+                        OverlayMaskShape.PILL -> {
+                            val r = minOf(rect.width(), rect.height()) / 2f
+                            addRoundRect(rect, r, r, Path.Direction.CW)
+                        }
+                        OverlayMaskShape.DIAMOND -> {
+                            moveTo(rect.centerX(), rect.top); lineTo(rect.right, rect.centerY())
+                            lineTo(rect.centerX(), rect.bottom); lineTo(rect.left, rect.centerY()); close()
+                        }
+                        OverlayMaskShape.NONE -> Unit
+                    }
+                }
+                canvas.clipPath(clipP)
             }
             when (o.kind) {
                 OverlayKind.REDACTION -> {
@@ -393,22 +429,22 @@ object PdfStudioEngine {
                 }
                 OverlayKind.RECT -> {
                     if (fillPaint.alpha > 0) canvas.drawRect(rect, fillPaint)
-                    canvas.drawRect(rect, strokePaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawRect(rect, strokePaint)
                 }
                 OverlayKind.ROUNDED_RECT -> {
-                    if (fillPaint.alpha > 0) canvas.drawRoundRect(rect, 10f, 10f, fillPaint)
-                    canvas.drawRoundRect(rect, 10f, 10f, strokePaint)
+                    if (fillPaint.alpha > 0) canvas.drawRoundRect(rect, crPt, crPt, fillPaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawRoundRect(rect, crPt, crPt, strokePaint)
                 }
                 OverlayKind.CIRCLE -> {
                     if (fillPaint.alpha > 0) canvas.drawOval(rect, fillPaint)
-                    canvas.drawOval(rect, strokePaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawOval(rect, strokePaint)
                 }
                 OverlayKind.TRIANGLE -> {
                     val p = Path().apply {
                         moveTo(rect.centerX(), rect.top); lineTo(rect.right, rect.bottom); lineTo(rect.left, rect.bottom); close()
                     }
                     if (fillPaint.alpha > 0) canvas.drawPath(p, fillPaint)
-                    canvas.drawPath(p, strokePaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawPath(p, strokePaint)
                 }
                 OverlayKind.DIAMOND -> {
                     val p = Path().apply {
@@ -416,18 +452,83 @@ object PdfStudioEngine {
                         lineTo(rect.centerX(), rect.bottom); lineTo(rect.left, rect.centerY()); close()
                     }
                     if (fillPaint.alpha > 0) canvas.drawPath(p, fillPaint)
-                    canvas.drawPath(p, strokePaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawPath(p, strokePaint)
                 }
                 OverlayKind.STAR -> {
                     val p = starPath(rect)
                     if (fillPaint.alpha > 0) canvas.drawPath(p, fillPaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawPath(p, strokePaint)
+                }
+                OverlayKind.HEART -> {
+                    val w = rect.width(); val h = rect.height()
+                    val lx = rect.left; val ty = rect.top
+                    val p = Path().apply {
+                        moveTo(lx + w * 0.5f, ty + h * 0.92f)
+                        cubicTo(lx + w * 0.08f, ty + h * 0.62f, lx + w * 0.02f, ty + h * 0.26f, lx + w * 0.28f, ty + h * 0.14f)
+                        cubicTo(lx + w * 0.42f, ty + h * 0.08f, lx + w * 0.5f, ty + h * 0.24f, lx + w * 0.5f, ty + h * 0.30f)
+                        cubicTo(lx + w * 0.5f, ty + h * 0.24f, lx + w * 0.58f, ty + h * 0.08f, lx + w * 0.72f, ty + h * 0.14f)
+                        cubicTo(lx + w * 0.98f, ty + h * 0.26f, lx + w * 0.92f, ty + h * 0.62f, lx + w * 0.5f, ty + h * 0.92f)
+                        close()
+                    }
+                    if (fillPaint.alpha > 0) canvas.drawPath(p, fillPaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawPath(p, strokePaint)
+                }
+                OverlayKind.HEXAGON -> {
+                    val p = Path()
+                    val cx = rect.centerX(); val cy = rect.centerY()
+                    val rx = rect.width() * 0.48f; val ry = rect.height() * 0.48f
+                    for (i in 0 until 6) {
+                        val a = Math.toRadians(-90.0 + i * 60.0)
+                        val px = cx + (kotlin.math.cos(a) * rx).toFloat()
+                        val py = cy + (kotlin.math.sin(a) * ry).toFloat()
+                        if (i == 0) p.moveTo(px, py) else p.lineTo(px, py)
+                    }
+                    p.close()
+                    if (fillPaint.alpha > 0) canvas.drawPath(p, fillPaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawPath(p, strokePaint)
+                }
+                OverlayKind.BANNER -> {
+                    val notch = minOf(rect.width() * 0.12f, rect.height() * 0.5f)
+                    val p = Path().apply {
+                        moveTo(rect.left, rect.top); lineTo(rect.right, rect.top)
+                        lineTo(rect.right - notch, rect.centerY()); lineTo(rect.right, rect.bottom)
+                        lineTo(rect.left, rect.bottom); lineTo(rect.left + notch, rect.centerY()); close()
+                    }
+                    if (fillPaint.alpha > 0) canvas.drawPath(p, fillPaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawPath(p, strokePaint)
+                }
+                OverlayKind.BRACKET -> {
+                    val w = rect.width(); val h = rect.height()
+                    val lx = rect.left; val ty = rect.top
+                    val p = Path().apply {
+                        moveTo(lx + w * 0.65f, ty)
+                        cubicTo(lx + w * 0.2f, ty, lx + w * 0.45f, ty + h * 0.42f, lx + w * 0.08f, ty + h * 0.5f)
+                        cubicTo(lx + w * 0.45f, ty + h * 0.58f, lx + w * 0.2f, ty + h, lx + w * 0.65f, ty + h)
+                    }
                     canvas.drawPath(p, strokePaint)
                 }
                 OverlayKind.ARROW -> {
-                    canvas.drawLine(rect.left, rect.centerY(), rect.right, rect.centerY(), strokePaint)
-                    val head = 12f
-                    canvas.drawLine(rect.right, rect.centerY(), rect.right - head, rect.centerY() - head * 0.6f, strokePaint)
-                    canvas.drawLine(rect.right, rect.centerY(), rect.right - head, rect.centerY() + head * 0.6f, strokePaint)
+                    val cy = rect.centerY()
+                    val head = minOf(rect.height() * 0.42f, 12f + swPt * 1.1f)
+                    canvas.drawLine(rect.left, cy, rect.right, cy, strokePaint)
+                    when (o.arrowStyle) {
+                        ArrowHeadStyle.SINGLE -> {
+                            canvas.drawLine(rect.right, cy, rect.right - head, cy - head * 0.65f, strokePaint)
+                            canvas.drawLine(rect.right, cy, rect.right - head, cy + head * 0.65f, strokePaint)
+                        }
+                        ArrowHeadStyle.DOUBLE -> {
+                            canvas.drawLine(rect.right, cy, rect.right - head, cy - head * 0.65f, strokePaint)
+                            canvas.drawLine(rect.right, cy, rect.right - head, cy + head * 0.65f, strokePaint)
+                            canvas.drawLine(rect.left, cy, rect.left + head, cy - head * 0.65f, strokePaint)
+                            canvas.drawLine(rect.left, cy, rect.left + head, cy + head * 0.65f, strokePaint)
+                        }
+                        ArrowHeadStyle.DOT -> {
+                            val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = o.strokeArgb; this.alpha = alpha; style = Paint.Style.FILL }
+                            canvas.drawCircle(rect.right, cy, (swPt * 1.8f).coerceAtLeast(4f), dotP)
+                            canvas.drawCircle(rect.left, cy, (swPt * 1.8f).coerceAtLeast(4f), dotP)
+                        }
+                        ArrowHeadStyle.NONE -> Unit
+                    }
                 }
                 OverlayKind.LINE -> {
                     canvas.drawLine(rect.left, rect.bottom, rect.right, rect.top, strokePaint)
@@ -436,8 +537,8 @@ object PdfStudioEngine {
                     val bg = if (o.kind == OverlayKind.STICKY_NOTE && fillPaint.alpha == 0) {
                         Paint().apply { color = Color.parseColor("#FFF4B8"); this.alpha = alpha }
                     } else fillPaint
-                    if (bg.alpha > 0) canvas.drawRoundRect(rect, 8f, 8f, bg)
-                    canvas.drawRoundRect(rect, 8f, 8f, strokePaint)
+                    if (bg.alpha > 0) canvas.drawRoundRect(rect, crPt, crPt, bg)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawRoundRect(rect, crPt, crPt, strokePaint)
                     if (o.text.isNotBlank()) {
                         val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = o.textColorArgb
@@ -455,13 +556,13 @@ object PdfStudioEngine {
                     val endC = if ((o.fillArgb ushr 24) == 0) Color.parseColor("#7B4DA0") else o.fillArgb
                     val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, startC, endC, Shader.TileMode.CLAMP)
-                        this.alpha = (alpha * 0.9f).toInt()
-                    }
-                    canvas.drawRoundRect(rect, 10f, 10f, bgP)
-                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.WHITE
                         this.alpha = alpha
-                        textSize = (rect.height() * 0.44f).coerceIn(12f, 36f)
+                    }
+                    canvas.drawRoundRect(rect, crPt, crPt, bgP)
+                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = o.textColorArgb
+                        this.alpha = alpha
+                        textSize = (rect.height() * 0.46f).coerceIn(10f, 68f)
                         textAlign = Paint.Align.CENTER
                         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                         setShadowLayer(4f, 1f, 2f, Color.argb(120, 0, 0, 0))
@@ -469,32 +570,46 @@ object PdfStudioEngine {
                     canvas.drawText(o.text.ifBlank { "WordArt" }, rect.centerX(), rect.centerY() + tp.textSize * 0.34f, tp)
                 }
                 OverlayKind.EQUATION -> {
-                    if (fillPaint.alpha > 0) canvas.drawRoundRect(rect, 8f, 8f, fillPaint)
-                    if (o.strokeWidthDp > 0.2f && (o.strokeArgb ushr 24) > 0) {
-                        canvas.drawRoundRect(rect, 8f, 8f, strokePaint)
-                    }
-                    val fontPt = (13.5f * (o.wFrac / 0.55f).coerceIn(0.65f, 1.4f))
-                    val innerW = (rect.width() - 8f).coerceAtLeast(30f)
-                    val eqH = com.example.ui.editor.measureMathEquationHeightPx(
-                        context, o.text.ifBlank { "E = mc^2" }, innerW, fontPt, o.textColorArgb, autoWrap = true
+                    val hasBorder = o.strokeWidthDp > 0.2f && (o.strokeArgb ushr 24) > 0
+                    if (fillPaint.alpha > 0) canvas.drawRoundRect(rect, crPt, crPt, fillPaint)
+                    if (hasBorder) canvas.drawRoundRect(rect, crPt, crPt, strokePaint)
+                    val formula = o.text.ifBlank { "E = mc^2" }
+                    val padX = if (o.tightFit) (if (hasBorder) swPt + 1f else 0f) else (if (hasBorder) 4f else 1f)
+                    val padY = if (o.tightFit) (if (hasBorder) swPt + 1f else 0f) else (if (hasBorder) 3f else 1f)
+                    val innerW = (rect.width() - padX * 2f).coerceAtLeast(8f)
+                    val innerH = (rect.height() - padY * 2f).coerceAtLeast(8f)
+                    val refFont = 18f
+                    val (natW, natH) = com.example.ui.editor.measureMathEquationSizePx(
+                        context = context,
+                        formula = formula,
+                        maxWidthPx = 2000f,
+                        baseFontPx = refFont,
+                        inkColor = o.textColorArgb,
+                        autoWrap = false,
+                    )
+                    val scaleFit = minOf(innerW / natW.coerceAtLeast(1f), innerH / natH.coerceAtLeast(1f))
+                    val fontPt = (refFont * scaleFit).coerceIn(4f, 128f)
+                    val (scaledW, scaledH) = com.example.ui.editor.measureMathEquationSizePx(
+                        context, formula, innerW + 40f, fontPt, o.textColorArgb, autoWrap = false,
                     )
                     com.example.ui.editor.drawMathEquationOnCanvas(
                         context = context,
                         canvas = canvas,
-                        formula = o.text.ifBlank { "E = mc^2" },
-                        leftX = rect.left + 4f,
-                        topY = rect.top + ((rect.height() - eqH) / 2f).coerceAtLeast(2f),
-                        maxWidthPx = innerW,
+                        formula = formula,
+                        leftX = rect.centerX() - scaledW / 2f,
+                        topY = rect.centerY() - scaledH / 2f,
+                        maxWidthPx = (scaledW + 20f).coerceAtLeast(20f),
                         inkColor = o.textColorArgb,
                         baseFontPx = fontPt,
                         align = com.example.data.model.EquationAlign.CENTER,
-                        autoWrap = true,
+                        autoWrap = false,
                     )
                 }
                 OverlayKind.STICKER -> {
                     val bg = if ((o.fillArgb ushr 24) > 0) o.fillArgb else Color.argb(45, Color.red(o.strokeArgb), Color.green(o.strokeArgb), Color.blue(o.strokeArgb))
-                    canvas.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg; this.alpha = minOf(alpha, Color.alpha(bg)) })
-                    canvas.drawRoundRect(rect, 14f, 14f, strokePaint)
+                    val pillR = minOf(rect.width(), rect.height()) / 2f
+                    canvas.drawRoundRect(rect, pillR, pillR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg; this.alpha = minOf(alpha, Color.alpha(bg)) })
+                    if (o.strokeWidthDp > 0.2f) canvas.drawRoundRect(rect, pillR, pillR, strokePaint)
                     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = o.textColorArgb
                         this.alpha = alpha
@@ -505,13 +620,11 @@ object PdfStudioEngine {
                     canvas.drawText(o.text.ifBlank { "★" }, rect.centerX(), rect.centerY() + tp.textSize * 0.34f, tp)
                 }
                 OverlayKind.STAMP -> {
-                    val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = o.strokeArgb; this.alpha = alpha; style = Paint.Style.STROKE; strokeWidth = 2.4f
-                    }
-                    canvas.drawRoundRect(rect, 6f, 6f, sp)
+                    if (fillPaint.alpha > 0) canvas.drawRoundRect(rect, crPt, crPt, fillPaint)
+                    if (o.strokeWidthDp > 0.2f) canvas.drawRoundRect(rect, crPt, crPt, strokePaint)
                     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = o.strokeArgb; this.alpha = alpha
-                        textSize = (rect.height() * 0.44f).coerceIn(10f, 26f)
+                        textSize = (rect.height() * 0.44f).coerceIn(10f, 28f)
                         textAlign = Paint.Align.CENTER
                         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     }
@@ -522,7 +635,11 @@ object PdfStudioEngine {
                     if (bmp != null) {
                         val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
                         val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
-                        val scale = minOf(rect.width() / bmpW, rect.height() / bmpH)
+                        val scale = if (o.maskShape == OverlayMaskShape.CIRCLE || o.maskShape == OverlayMaskShape.DIAMOND) {
+                            maxOf(rect.width() / bmpW, rect.height() / bmpH)
+                        } else {
+                            minOf(rect.width() / bmpW, rect.height() / bmpH)
+                        }
                         val drawW = bmpW * scale
                         val drawH = bmpH * scale
                         val fitLeft = rect.centerX() - drawW / 2f
@@ -552,6 +669,30 @@ object PdfStudioEngine {
                 s.points.drop(1).forEach { lineTo(it.x * pageW, it.y * pageH) }
             }
             canvas.drawPath(path, paint)
+        }
+    }
+
+    /**
+     * Exports ONLY the ink drawing layer of a page as a standalone transparent PNG bitmap.
+     */
+    suspend fun exportInkLayerPng(
+        context: Context,
+        ink: List<InkStroke>,
+        pageIndex: Int,
+        out: java.io.OutputStream,
+        widthPx: Int = 1190,
+        heightPx: Int = 1684,
+        transparentBg: Boolean = true,
+    ) = withContext(Dispatchers.IO) {
+        val pageInk = ink.filter { it.pageIndex == pageIndex && it.tool != InkTool.ERASER && it.points.size >= 2 }
+        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        if (!transparentBg) canvas.drawColor(Color.WHITE)
+        drawInkAndOverlaysOnCanvas(context, canvas, widthPx.toFloat(), heightPx.toFloat(), pageInk, emptyList())
+        try {
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+        } finally {
+            bmp.recycle()
         }
     }
 

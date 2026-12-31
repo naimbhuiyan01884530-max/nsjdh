@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.WorkOutline
+import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -202,6 +203,7 @@ fun TemplatesDialog(
                                 TemplateKind.CONTRACT -> Icons.Outlined.Gavel
                                 TemplateKind.LESSON_PLAN -> Icons.Outlined.MenuBook
                                 TemplateKind.RESEARCH_PAPER -> Icons.Outlined.Science
+                                TemplateKind.CERTIFICATE -> Icons.Outlined.WorkspacePremium
                             }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),

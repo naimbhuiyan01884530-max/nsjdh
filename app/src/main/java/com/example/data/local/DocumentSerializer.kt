@@ -41,6 +41,10 @@ import com.example.data.model.TableCellData
 import com.example.data.model.TableStylePreset
 import com.example.data.model.TextEffectStyle
 import com.example.data.model.TextSpanRange
+import com.example.data.model.ArrowHeadStyle
+import com.example.data.model.OverlayMaskShape
+import com.example.data.model.PageNumberAlign
+import com.example.data.model.StrokeDashStyle
 import com.example.data.model.WordArtStyle
 import com.example.data.model.WordDocument
 import org.json.JSONArray
@@ -103,6 +107,7 @@ object DocumentSerializer {
         root.put("wordGoal", doc.wordGoal)
         if (doc.pinHash != null) root.put("pinHash", doc.pinHash)
         if (doc.sourcePdfFile != null) root.put("sourcePdfFile", doc.sourcePdfFile)
+        if (doc.scratchpadNotes.isNotEmpty()) root.put("notes", doc.scratchpadNotes)
         val meta = doc.metadata
         if (meta.author.isNotBlank() || meta.subject.isNotBlank() || meta.keywords.isNotBlank() || meta.category.isNotBlank() || meta.company.isNotBlank()) {
             root.put("meta", JSONObject().apply {
@@ -135,6 +140,7 @@ object DocumentSerializer {
             put("diffFirst", setup.differentFirstPage)
             put("pageNumbers", setup.showPageNumbers)
             put("pnFmt", setup.pageNumberFormat.name)
+            put("pnAlign", setup.pageNumberAlign.name)
             put("watermark", setup.watermarkText)
             put("wmOp", setup.watermarkOpacity.toDouble())
             put("wmAng", setup.watermarkAngleDeg.toDouble())
@@ -205,6 +211,12 @@ object DocumentSerializer {
                     put("z", o.zIndex); put("lock", o.locked)
                     if (o.flipH) put("fh", true); if (o.flipV) put("fv", true)
                     if (o.aspectLocked) put("al", true)
+                    if (o.dashStyle != StrokeDashStyle.SOLID) put("ds", o.dashStyle.name)
+                    if (o.cornerRadiusDp != 8f) put("cr", o.cornerRadiusDp.toDouble())
+                    if (o.hasShadow) put("sh", true)
+                    if (o.arrowStyle != ArrowHeadStyle.SINGLE) put("as", o.arrowStyle.name)
+                    if (o.maskShape != OverlayMaskShape.NONE) put("ms", o.maskShape.name)
+                    if (o.tightFit) put("tf", true)
                 })
             }
         })
@@ -277,6 +289,8 @@ object DocumentSerializer {
             put("preset", block.stylePreset.name)
             put("bdrStyle", block.borderStyle.name)
             put("repHdr", block.repeatHeaderRow)
+            if (block.rowHeightDp > 0f) put("rh", block.rowHeightDp.toDouble())
+            if (block.borderWidthPt != 0.8f) put("bw", block.borderWidthPt.toDouble())
             put("rows", JSONArray().apply {
                 block.rows.forEach { row ->
                     put(JSONArray().apply {
@@ -301,12 +315,18 @@ object DocumentSerializer {
             put("bdr", block.hasBorder); put("flt", block.filterMode.name); put("rot", block.rotationDeg)
             put("frame", block.frameStyle.name)
             if (block.autoFigureNumber) put("afn", true)
+            if (block.maskShape != OverlayMaskShape.NONE) put("ms", block.maskShape.name)
+            if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
+            if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
         }
         is DocBlock.Divider -> JSONObject().apply { put("type", "div"); put("id", block.id); put("style", block.style.name) }
         is DocBlock.PageBreak -> JSONObject().apply { put("type", "pb"); put("id", block.id) }
         is DocBlock.Chart -> JSONObject().apply {
             put("type", "chart"); put("id", block.id); put("ct", block.chartType.name)
             put("title", block.title); put("leg", block.showLegend); put("vals", block.showValues)
+            if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
+            if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
+            if (block.blockScale != 1.0f) put("bs", block.blockScale.toDouble())
             put("labels", JSONArray().apply { block.labels.forEach { put(it) } })
             put("series", JSONArray().apply {
                 block.series.forEach { s ->
@@ -320,6 +340,9 @@ object DocumentSerializer {
         is DocBlock.Diagram -> JSONObject().apply {
             put("type", "diag"); put("id", block.id); put("dt", block.diagramType.name)
             put("title", block.title); put("c", block.accentArgb)
+            if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
+            if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
+            if (block.blockScale != 1.0f) put("bs", block.blockScale.toDouble())
             put("nodes", JSONArray().apply { block.nodes.forEach { put(it) } })
         }
         is DocBlock.Equation -> JSONObject().apply {
@@ -330,10 +353,17 @@ object DocumentSerializer {
             if (block.inkColorArgb != null) put("ic", block.inkColorArgb)
             if (block.isCompact) put("cmp", true)
             if (!block.autoWrap) put("aw", false)
+            if (block.borderWidthDp != 1.0f) put("bw", block.borderWidthDp.toDouble())
+            if (block.tightPadding) put("tp", true)
+            if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
+            if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
         }
         is DocBlock.CodeBlockQr -> JSONObject().apply {
             put("type", "qr"); put("id", block.id); put("p", block.payload)
             put("isQr", block.isQr); put("cap", block.caption)
+            if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
+            if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
+            if (block.blockScale != 1.0f) put("bs", block.blockScale.toDouble())
         }
         is DocBlock.CoverPage -> JSONObject().apply {
             put("type", "cover"); put("id", block.id); put("st", block.style.name)
@@ -353,6 +383,9 @@ object DocumentSerializer {
         is DocBlock.WordArt -> JSONObject().apply {
             put("type", "wa"); put("id", block.id); put("t", block.text)
             put("st", block.style.name); put("ff", block.fontFamily); put("fs", block.fontSizeSp.toDouble())
+            if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
+            if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
+            if (block.blockScale != 1.0f) put("bs", block.blockScale.toDouble())
         }
         is DocBlock.FormField -> JSONObject().apply {
             put("type", "form"); put("id", block.id); put("lbl", block.label)
@@ -399,6 +432,7 @@ object DocumentSerializer {
             differentFirstPage = so.optBoolean("diffFirst", false),
             showPageNumbers = so.optBoolean("pageNumbers", true),
             pageNumberFormat = enumOrDefault(so.optString("pnFmt"), PageNumberFormat.SIMPLE),
+            pageNumberAlign = enumOrDefault(so.optString("pnAlign"), PageNumberAlign.RIGHT),
             watermarkText = so.optString("watermark", ""),
             watermarkOpacity = so.optDouble("wmOp", 0.08).toFloat(),
             watermarkAngleDeg = so.optDouble("wmAng", -35.0).toFloat(),
@@ -490,6 +524,12 @@ object DocumentSerializer {
                         flipH = o.optBoolean("fh", false),
                         flipV = o.optBoolean("fv", false),
                         aspectLocked = o.optBoolean("al", false),
+                        dashStyle = enumOrDefault(o.optString("ds"), StrokeDashStyle.SOLID),
+                        cornerRadiusDp = o.optDouble("cr", 8.0).toFloat().coerceIn(0f, 32f),
+                        hasShadow = o.optBoolean("sh", false),
+                        arrowStyle = enumOrDefault(o.optString("as"), ArrowHeadStyle.SINGLE),
+                        maskShape = enumOrDefault(o.optString("ms"), OverlayMaskShape.NONE),
+                        tightFit = o.optBoolean("tf", false),
                     )
                 )
             }
@@ -545,6 +585,7 @@ object DocumentSerializer {
                     company = m.optString("co", ""),
                 )
             } ?: DocumentMetadata(),
+            scratchpadNotes = root.optString("notes", ""),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
         )
@@ -629,6 +670,8 @@ object DocumentSerializer {
                 stylePreset = enumOrDefault(obj.optString("preset"), TableStylePreset.BLUE_HEADER),
                 borderStyle = enumOrDefault(obj.optString("bdrStyle"), TableBorderStyle.FULL_GRID),
                 repeatHeaderRow = obj.optBoolean("repHdr", true),
+                rowHeightDp = obj.optDouble("rh", 0.0).toFloat().coerceIn(0f, 120f),
+                borderWidthPt = obj.optDouble("bw", 0.8).toFloat().coerceIn(0.25f, 6f),
             )
         }
         "img" -> {
@@ -645,6 +688,9 @@ object DocumentSerializer {
                 rotationDeg = obj.optInt("rot", 0),
                 frameStyle = enumOrDefault(obj.optString("frame"), ImageFrameStyle.NONE),
                 autoFigureNumber = obj.optBoolean("afn", false),
+                maskShape = enumOrDefault(obj.optString("ms"), OverlayMaskShape.NONE),
+                offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
+                offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
             )
         }
         "div" -> DocBlock.Divider(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("style"), DividerStyle.SOLID))
@@ -660,12 +706,32 @@ object DocumentSerializer {
                     series.add(ChartSeries(so.optString("n", "Series"), vals, so.optInt("c", 0xFF2B579A.toInt())))
                 }
             }
-            DocBlock.Chart(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("ct"), ChartType.BAR), obj.optString("title", "Chart"), labels.ifEmpty { listOf("A", "B") }, series, obj.optBoolean("leg", true), obj.optBoolean("vals", true))
+            DocBlock.Chart(
+                obj.optString("id", UUID.randomUUID().toString()),
+                enumOrDefault(obj.optString("ct"), ChartType.BAR),
+                obj.optString("title", "Chart"),
+                labels.ifEmpty { listOf("A", "B") },
+                series,
+                obj.optBoolean("leg", true),
+                obj.optBoolean("vals", true),
+                offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
+                offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
+                blockScale = obj.optDouble("bs", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+            )
         }
         "diag" -> {
             val nodes = mutableListOf<String>()
             obj.optJSONArray("nodes")?.let { for (i in 0 until it.length()) nodes.add(it.optString(i)) }
-            DocBlock.Diagram(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("dt"), DiagramType.PROCESS), obj.optString("title", "Diagram"), nodes.ifEmpty { listOf("Step 1", "Step 2") }, obj.optInt("c", 0xFF2B579A.toInt()))
+            DocBlock.Diagram(
+                obj.optString("id", UUID.randomUUID().toString()),
+                enumOrDefault(obj.optString("dt"), DiagramType.PROCESS),
+                obj.optString("title", "Diagram"),
+                nodes.ifEmpty { listOf("Step 1", "Step 2") },
+                obj.optInt("c", 0xFF2B579A.toInt()),
+                offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
+                offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
+                blockScale = obj.optDouble("bs", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+            )
         }
         "eq" -> DocBlock.Equation(
             id = obj.optString("id", UUID.randomUUID().toString()),
@@ -673,12 +739,24 @@ object DocumentSerializer {
             label = obj.optString("lbl"),
             boxStyle = enumOrDefault(obj.optString("bx"), EquationBoxStyle.NONE),
             align = enumOrDefault(obj.optString("al"), EquationAlign.CENTER),
-            scale = obj.optDouble("sc", 1.0).toFloat().coerceIn(0.6f, 2.0f),
+            scale = obj.optDouble("sc", 1.0).toFloat().coerceIn(0.35f, 3.5f),
             inkColorArgb = if (obj.has("ic")) obj.optInt("ic") else null,
             isCompact = obj.optBoolean("cmp", false),
             autoWrap = obj.optBoolean("aw", true),
+            borderWidthDp = obj.optDouble("bw", 1.0).toFloat().coerceIn(0.25f, 8f),
+            tightPadding = obj.optBoolean("tp", false),
+            offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
+            offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
         )
-        "qr" -> DocBlock.CodeBlockQr(obj.optString("id", UUID.randomUUID().toString()), obj.optString("p"), obj.optBoolean("isQr", true), obj.optString("cap"))
+        "qr" -> DocBlock.CodeBlockQr(
+            obj.optString("id", UUID.randomUUID().toString()),
+            obj.optString("p"),
+            obj.optBoolean("isQr", true),
+            obj.optString("cap"),
+            offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
+            offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
+            blockScale = obj.optDouble("bs", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+        )
         "cover" -> DocBlock.CoverPage(obj.optString("id", UUID.randomUUID().toString()), enumOrDefault(obj.optString("st"), CoverStyle.MODERN_SLATE), obj.optString("title", "Title"), obj.optString("sub"), obj.optString("auth"), obj.optString("dt"), obj.optInt("c", 0xFF2B579A.toInt()))
         "toc" -> DocBlock.TableOfContents(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Table of Contents"))
         "lof" -> DocBlock.ListOfFigures(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Tables & Figures"))
@@ -695,6 +773,9 @@ object DocumentSerializer {
             style = enumOrDefault(obj.optString("st"), WordArtStyle.GRADIENT_BLUE),
             fontFamily = obj.optString("ff", "Inter"),
             fontSizeSp = obj.optDouble("fs", 26.0).toFloat().coerceIn(14f, 64f),
+            offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
+            offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
+            blockScale = obj.optDouble("bs", 1.0).toFloat().coerceIn(0.4f, 2.2f),
         )
         "form" -> {
             val opts = mutableListOf<String>()

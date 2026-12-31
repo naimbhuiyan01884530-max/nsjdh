@@ -801,7 +801,7 @@ fun TableBlockItem(
                         val showFullBorder = block.stylePreset != TableStylePreset.MINIMAL &&
                             block.borderStyle == TableBorderStyle.FULL_GRID
                         val cellBorderColor = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color(0xFF374151) else borderColor.copy(alpha = 0.7f)
-                        val cellBorderWidth = if (block.borderStyle == TableBorderStyle.OUTER_BOX) 1.dp else 0.5.dp
+                        val cellBorderWidth = block.borderWidthPt.coerceIn(0.3f, 5f).dp
                         val cellBg = cell.bgColorArgb?.let { Color(it) } ?: Color.Transparent
                         val isCellFocused = focusedCell == (rIdx to cIdx)
                         val displayText = if (!isCellFocused && cell.text.trim().startsWith("=")) {
@@ -817,11 +817,12 @@ fun TableBlockItem(
                         Box(
                             modifier = Modifier
                                 .width(cellWidth)
+                                .let { if (block.rowHeightDp > 0f) it.height(block.rowHeightDp.dp) else it }
                                 .background(cellBg)
                                 .let {
                                     when {
                                         showFullBorder -> it.border(cellBorderWidth, cellBorderColor)
-                                        block.borderStyle == TableBorderStyle.HORIZONTAL -> it.padding(bottom = 1.dp)
+                                        block.borderStyle == TableBorderStyle.HORIZONTAL -> it.padding(bottom = cellBorderWidth)
                                         else -> it.padding(bottom = 0.5.dp)
                                     }
                                 }
@@ -864,6 +865,7 @@ fun ImageBlockItem(
     onSelect: () -> Unit,
     figureNumber: Int = 1,
     maxHeightDp: Dp = 380.dp,
+    onTransform: (offsetXDp: Float, offsetYDp: Float, widthFraction: Float) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
     var rawBitmap by remember(block.fileName) { mutableStateOf<Bitmap?>(null) }
@@ -885,7 +887,8 @@ fun ImageBlockItem(
         else -> Alignment.CenterHorizontally
     }
     val primary = MaterialTheme.colorScheme.primary
-    val imgCorner = RoundedCornerShape(if (block.frameStyle == ImageFrameStyle.ROUNDED) 14.dp else 4.dp)
+    val imgCorner = overlayMaskToShape(block.maskShape, if (block.frameStyle == ImageFrameStyle.ROUNDED) 14f else 4f)
+        ?: RoundedCornerShape(if (block.frameStyle == ImageFrameStyle.ROUNDED) 14.dp else 4.dp)
 
     Column(
         modifier = Modifier
@@ -910,7 +913,8 @@ fun ImageBlockItem(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = contentAlign,
             ) {
-                val targetW = maxWidth * block.widthFraction.coerceIn(0.25f, 1.0f)
+                val safeWFrac = block.widthFraction.coerceIn(0.18f, 1.0f)
+                val targetW = maxWidth * safeWFrac
                 val finalH = (targetW / aspect).coerceAtMost(maxHeightDp)
                 val finalW = (finalH * aspect).coerceAtLeast(24.dp)
 
@@ -936,22 +940,34 @@ fun ImageBlockItem(
                         }
                     }
 
-                Box(modifier = frameMod) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = block.caption.ifBlank { "Embedded image" },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(finalW, finalH)
-                            .clip(imgCorner)
-                            .let {
-                                when {
-                                    isActive -> it.border(2.dp, primary, imgCorner)
-                                    block.hasBorder && block.frameStyle == ImageFrameStyle.NONE -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), imgCorner)
-                                    else -> it
-                                }
-                            },
-                    )
+                InlineMovableResizableWrapper(
+                    isActive = isActive,
+                    offsetXDp = block.offsetXDp,
+                    offsetYDp = block.offsetYDp,
+                    scaleValue = safeWFrac,
+                    scaleMin = 0.18f,
+                    scaleMax = 1.0f,
+                    onMoveChange = { ox, oy -> onTransform(ox, oy, safeWFrac) },
+                    onScaleChange = { wf -> onTransform(block.offsetXDp, block.offsetYDp, wf) },
+                    onResetTransform = { onTransform(0f, 0f, block.widthFraction) },
+                ) {
+                    Box(modifier = frameMod) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = block.caption.ifBlank { "Embedded image" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(finalW, finalH)
+                                .clip(imgCorner)
+                                .let {
+                                    when {
+                                        isActive -> it.border(2.dp, primary, imgCorner)
+                                        block.hasBorder && block.frameStyle == ImageFrameStyle.NONE -> it.border(1.dp, mutedInkColor.copy(alpha = 0.55f), imgCorner)
+                                        else -> it
+                                    }
+                                },
+                        )
+                    }
                 }
             }
         } else {
