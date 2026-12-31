@@ -12,6 +12,7 @@ import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.LineHeightSpan
 import android.text.style.MetricAffectingSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
@@ -32,6 +33,109 @@ import com.example.ui.theme.resolveBengaliTypeface
 import com.example.ui.theme.resolveFontSpec
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Single source of truth for page geometry, margins, headers/footers, indents,
+ * and line metrics shared identically by:
+ *  - EditorPagination.kt (page slicing)
+ *  - EditorScreen.kt / EditorBlockViews.kt (Compose WYSIWYG canvas)
+ *  - PdfExportEngine.kt (Preview & exported PDF)
+ */
+object PageLayoutSpec {
+    const val HEADER_RESERVE_PT = 22f
+    const val FOOTER_RESERVE_PT = 24f
+    const val INDENT_STEP_PT = 16f
+    const val LIST_MARKER_RESERVE_PT = 16f
+    const val QUOTE_BAR_RESERVE_PT = 10f
+    const val CONTINUATION_SLICE_TOP_PAD_PT = 0f
+
+    fun headerReservePt(setup: PageSetup): Float =
+        if (setup.headerText.isNotBlank()) HEADER_RESERVE_PT else 0f
+
+    fun footerReservePt(setup: PageSetup): Float =
+        if (setup.footerText.isNotBlank() || setup.showPageNumbers) FOOTER_RESERVE_PT else 0f
+
+    fun contentTopLimitPt(setup: PageSetup): Float =
+        setup.effTopPt() + headerReservePt(setup)
+
+    fun contentBottomLimitPt(setup: PageSetup): Float =
+        setup.effHeightPt().toFloat().coerceAtLeast(220f) - setup.effBottomPt() - footerReservePt(setup)
+
+    fun pageCapPt(setup: PageSetup): Float =
+        (contentBottomLimitPt(setup) - contentTopLimitPt(setup)).coerceAtLeast(110f)
+
+    fun paragraphLineHeightPt(block: DocBlock.Paragraph): Float {
+        val baseSize = block.defaultFontSizeSp.coerceIn(8f, 44f)
+        val mult = block.lineSpacingMultiplier.coerceIn(1.0f, 2.5f)
+        val hasBengali = block.text.any(::isBengaliChar)
+        val scriptFactor = if (hasBengali) 1.24f else 1.12f
+        return baseSize * mult * scriptFactor
+    }
+
+    fun paragraphSpaceAfterPt(block: DocBlock.Paragraph): Float =
+        block.spaceAfterDp.coerceAtLeast(3f)
+
+    fun paragraphExtraTopPt(block: DocBlock.Paragraph): Float = when {
+        block.kind == ParagraphKind.CODE -> 8f
+        block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT -> 4f
+        block.borderStyle == ParagraphBorderStyle.BOX -> 8f
+        block.borderStyle == ParagraphBorderStyle.TOP_BOTTOM -> 6f
+        else -> 0f
+    }
+
+    fun paragraphExtraBottomPt(block: DocBlock.Paragraph): Float = paragraphExtraTopPt(block)
+
+    fun paragraphExtraHorizPt(block: DocBlock.Paragraph): Float = when {
+        block.kind == ParagraphKind.CODE -> 20f
+        block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT -> 8f
+        block.borderStyle == ParagraphBorderStyle.BOX -> 16f
+        block.borderStyle == ParagraphBorderStyle.TOP_BOTTOM -> 8f
+        else -> 0f
+    }
+
+    fun paragraphIndentPt(block: DocBlock.Paragraph, includeFirstLine: Boolean = true): Float {
+        val isQuoteOrCallout = block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT
+        return block.indentLevel * INDENT_STEP_PT +
+            (if (includeFirstLine) block.firstLineIndentDp else 0f) +
+            (if (block.listType != ListType.NONE) LIST_MARKER_RESERVE_PT else 0f) +
+            (if (isQuoteOrCallout || block.borderStyle == ParagraphBorderStyle.LEFT_ACCENT) QUOTE_BAR_RESERVE_PT else 0f)
+    }
+
+    fun paragraphDrawWidthPt(block: DocBlock.Paragraph, colW: Float, includeFirstLine: Boolean = true): Int {
+        return (colW - paragraphIndentPt(block, includeFirstLine) - paragraphExtraHorizPt(block))
+            .toInt()
+            .coerceAtLeast(48)
+    }
+
+    fun equationBaseFontPt(block: DocBlock.Equation): Float =
+        (if (block.isCompact) 14.5f else 17.5f) * block.scale.coerceIn(0.6f, 2.0f)
+}
+
+/**
+ * Forces every line in Android StaticLayout to occupy the EXACT same height (in points)
+ * as Compose TextStyle(lineHeight = ...) with LineHeightStyle.Alignment.Center and
+ * includeFontPadding = false. Eliminates the huge premature page-break gap for Bengali fonts!
+ */
+private class ExactLineHeightSpan(private val targetHeightPx: Int) : LineHeightSpan {
+    override fun chooseHeight(
+        text: CharSequence,
+        start: Int,
+        end: Int,
+        spanstartv: Int,
+        lineHeight: Int,
+        fm: Paint.FontMetricsInt,
+    ) {
+        val h = targetHeightPx.coerceAtLeast(8)
+        val desc = (h * 0.26f).roundToInt()
+        val asc = -(h - desc)
+        fm.ascent = asc
+        fm.descent = desc
+        fm.top = asc
+        fm.bottom = desc
+        fm.leading = 0
+    }
+}
 
 /**
  * Shared custom typeface span used by both the StaticLayout pagination engine
@@ -103,8 +207,8 @@ private data class LayoutCacheKey(
 
 /**
  * Shared StaticLayout builder + bounded LRU line-metrics cache.
- * Guarantees 1:1 line wrapping between Editor Print canvas and PDF Export
- * with zero per-keystroke recomputation for unchanged paragraphs.
+ * Guarantees 1:1 line wrapping and exact line height between Editor Print canvas,
+ * pagination slicer, and PDF Export with zero per-keystroke recomputation.
  */
 object ParagraphLayoutHelper {
     private val cacheLock = Any()
@@ -143,6 +247,9 @@ object ParagraphLayoutHelper {
 
         val txt = block.text.ifEmpty { " " }
         val sp = SpannableString(txt)
+        val targetLineH = PageLayoutSpec.paragraphLineHeightPt(block).roundToInt().coerceAtLeast(10)
+        sp.setSpan(ExactLineHeightSpan(targetLineH), 0, sp.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+
         val spec = resolveFontSpec(fontKey)
         if (!spec.supportsBengali && txt.any(::isBengaliChar)) {
             val bnTf = resolveBengaliTypeface(context, fontKey, isBoldDef, isItalicDef)
@@ -196,7 +303,7 @@ object ParagraphLayoutHelper {
                     else -> Layout.Alignment.ALIGN_NORMAL
                 }
             )
-            .setLineSpacing(0f, block.lineSpacingMultiplier.coerceIn(1.0f, 2.5f))
+            .setLineSpacing(0f, 1.0f)
             .setIncludePad(false)
             .build()
     }
@@ -251,8 +358,7 @@ object ParagraphLayoutHelper {
 /**
  * True line-level auto-pagination engine in PDF points.
  * Long paragraphs are sliced non-destructively at exact StaticLayout visual line
- * boundaries so every page strictly obeys its physical height (A4, Letter, etc.)
- * and matches PdfExportEngine line-for-line with zero clipping.
+ * boundaries using PageLayoutSpec so Editor Canvas and PdfExportEngine match 1:1.
  */
 fun paginateBlocks(
     blocks: List<DocBlock>,
@@ -275,19 +381,13 @@ fun paginateBlocks(
     }
 
     val pageW = setup.effWidthPt().toFloat().coerceAtLeast(180f)
-    val pageH = setup.effHeightPt().toFloat().coerceAtLeast(220f)
     val mLeft = setup.effLeftPt()
     val mRight = setup.effRightPt()
-    val mTop = setup.effTopPt()
-    val mBottom = setup.effBottomPt()
-    val headerReserve = if (setup.headerText.isNotBlank()) 22f else 0f
-    val footerReserve = if (setup.footerText.isNotBlank() || setup.showPageNumbers) 26f else 0f
     val colCount = setup.columns.coerceIn(1, 3)
     val colGap = 16f
     val fullW = (pageW - mLeft - mRight).coerceAtLeast(100f)
     val colW = (fullW - colGap * (colCount - 1)) / colCount
-    // Small safety slack prevents half-line rounding clipping at bottom of fixed-height sheet
-    val pageCap = (pageH - mTop - mBottom - headerReserve - footerReserve - 10f).coerceAtLeast(110f)
+    val pageCap = PageLayoutSpec.pageCapPt(setup)
 
     val pages = mutableListOf<PageSlice>()
     var cur = mutableListOf<PageFragment>()
@@ -323,38 +423,24 @@ fun paginateBlocks(
                 if (block.pageBreakBefore && cur.isNotEmpty()) {
                     flushPage()
                 }
-                val indentPx = block.indentLevel * 16f + block.firstLineIndentDp +
-                    (if (block.listType != ListType.NONE) 14f else 0f) +
-                    (if (block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT) 10f else 0f)
-                // Slightly conservative width matches Compose BasicTextField padding & sidebars
-                val drawW = (colW - indentPx - 8f).toInt().coerceAtLeast(48)
+                val drawW = PageLayoutSpec.paragraphDrawWidthPt(block, colW, includeFirstLine = true)
                 val metrics = if (!useFastEstimate && context != null) {
                     ParagraphLayoutHelper.getCachedMetrics(context, block, drawW)
                 } else {
                     estimateParagraphMetricsFallback(block, drawW.toFloat())
                 }
 
-                val extraTop = when {
-                    block.kind == ParagraphKind.CODE -> 8f
-                    block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT -> 4f
-                    block.borderStyle == ParagraphBorderStyle.BOX -> 8f
-                    else -> 0f
-                }
-                val extraBottom = when {
-                    block.kind == ParagraphKind.CODE -> 8f
-                    block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT -> 4f
-                    block.borderStyle == ParagraphBorderStyle.BOX -> 8f
-                    else -> 0f
-                }
+                val extraTop = PageLayoutSpec.paragraphExtraTopPt(block)
+                val extraBottom = PageLayoutSpec.paragraphExtraBottomPt(block)
                 val lineCount = metrics.lineStarts.size.coerceAtLeast(1)
                 val spaceBefore = block.spaceBeforeDp + extraTop
-                val spaceAfter = block.spaceAfterDp.coerceAtLeast(3f) + extraBottom
+                val spaceAfter = PageLayoutSpec.paragraphSpaceAfterPt(block) + extraBottom
 
                 // Keep-with-next: if next block exists and wouldn't fit together, push this paragraph to next page
                 if (block.keepWithNext && cur.isNotEmpty() && idx + 1 < blocks.size) {
                     val nextBlock = blocks[idx + 1]
                     val nextMinH = when (nextBlock) {
-                        is DocBlock.Paragraph -> nextBlock.defaultFontSizeSp * nextBlock.lineSpacingMultiplier + 8f
+                        is DocBlock.Paragraph -> PageLayoutSpec.paragraphLineHeightPt(nextBlock) + 8f
                         else -> estimateBlockHeightPt(nextBlock, colW, fullW, pageCap, context).coerceAtMost(96f)
                     }
                     if (usedY + spaceBefore + metrics.totalHeight + spaceAfter + nextMinH > pageCap) {
@@ -373,7 +459,7 @@ fun paginateBlocks(
                 var lineCursor = 0
                 while (lineCursor < lineCount) {
                     val isFirst = lineCursor == 0
-                    val topPad = if (isFirst) spaceBefore else 2f
+                    val topPad = if (isFirst) spaceBefore else PageLayoutSpec.CONTINUATION_SLICE_TOP_PAD_PT
                     val firstLineH = metrics.lineHeights[lineCursor]
 
                     // If even one line doesn't fit on a non-empty page, start a fresh page
@@ -477,7 +563,7 @@ fun findPageForParagraphCursor(
 
 private fun estimateParagraphMetricsFallback(block: DocBlock.Paragraph, availW: Float): CachedParagraphMetrics {
     val fontSize = block.defaultFontSizeSp.coerceIn(8f, 44f)
-    val lineH = fontSize * block.lineSpacingMultiplier.coerceIn(1.0f, 2.5f)
+    val lineH = PageLayoutSpec.paragraphLineHeightPt(block)
     val text = block.text
     if (text.isEmpty()) {
         return CachedParagraphMetrics(intArrayOf(0), intArrayOf(0), floatArrayOf(lineH), lineH)
@@ -549,7 +635,7 @@ private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pa
     is DocBlock.Chart -> 185f
     is DocBlock.Diagram -> 130f
     is DocBlock.Equation -> {
-        val basePt = (if (block.isCompact) 14.5f else 17.5f) * block.scale.coerceIn(0.6f, 2.0f)
+        val basePt = PageLayoutSpec.equationBaseFontPt(block)
         val hasBox = block.boxStyle != com.example.data.model.EquationBoxStyle.NONE
         val boxPadX = if (hasBox) 24f else 4f
         val boxPadY = if (hasBox) (if (block.isCompact) 14f else 22f) else (if (block.isCompact) 6f else 12f)

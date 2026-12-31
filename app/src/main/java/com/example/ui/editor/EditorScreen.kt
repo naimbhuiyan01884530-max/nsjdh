@@ -117,6 +117,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -127,6 +128,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -903,9 +905,9 @@ fun EditorScreen(
                         val mBottomDp = setup.effBottomPt().dp
                         val mLeftFrac = (setup.effLeftPt() / effW).coerceIn(0.02f, 0.3f)
                         val mRightFrac = ((effW - setup.effRightPt()) / effW).coerceIn(0.7f, 0.98f)
-                        val printHeaderRes = if (setup.headerText.isNotBlank()) 22f else 0f
-                        val printFooterRes = if (setup.footerText.isNotBlank() || setup.showPageNumbers) 26f else 0f
-                        val printImgMaxHeightDp = ((effH - setup.effTopPt() - setup.effBottomPt() - printHeaderRes - printFooterRes - 10f).coerceAtLeast(120f) * 0.62f).dp
+                        val printHeaderRes = PageLayoutSpec.headerReservePt(setup)
+                        val printFooterRes = PageLayoutSpec.footerReservePt(setup)
+                        val printImgMaxHeightDp = (PageLayoutSpec.pageCapPt(setup).coerceAtLeast(120f) * 0.62f).dp
                         val totalPagesCount = unifiedTotalPages
 
                         val visibleSlices = remember(pageSlices, state.singlePageMode, clampedActivePageIdx) {
@@ -1052,21 +1054,34 @@ fun EditorScreen(
                                                         }
                                                     }
 
-                                                    // True fixed margins (ptScale = 1f)
+                                                    // True fixed margins + locked fontScale=1f (1.sp == 1.dp == 1 PDF pt — zero Android font-scale drift!)
+                                                    val baseDensity = LocalDensity.current
+                                                    val paperDensity = remember(baseDensity.density) { Density(baseDensity.density, fontScale = 1f) }
                                                     val pLeftDp = pSetup.effLeftPtForPage(pIdx).dp
                                                     val pRightDp = pSetup.effRightPtForPage(pIdx).dp
                                                     val pHdrText = pSetup.headerForPage(pIdx)
                                                     val pFtrText = pSetup.footerForPage(pIdx)
+                                                    val reserveHeader = setup.headerText.isNotBlank()
+                                                    val reserveFooter = setup.footerText.isNotBlank() || setup.showPageNumbers
+                                                    CompositionLocalProvider(LocalDensity provides paperDensity) {
                                                     Column(
                                                         modifier = Modifier
                                                             .fillMaxSize()
                                                             .padding(start = pLeftDp, end = pRightDp, top = mTopDp, bottom = mBottomDp),
                                                     ) {
-                                                        if (!hideHf && pHdrText.isNotBlank()) {
-                                                            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                                                Text(pHdrText, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f))
-                                                                Spacer(Modifier.height(3.dp))
-                                                                HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
+                                                        if (reserveHeader) {
+                                                            Box(
+                                                                modifier = Modifier.fillMaxWidth().height(PageLayoutSpec.HEADER_RESERVE_PT.dp),
+                                                                contentAlignment = Alignment.BottomStart,
+                                                            ) {
+                                                                if (!hideHf && pHdrText.isNotBlank()) {
+                                                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                                                        Text(pHdrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f))
+                                                                        Spacer(Modifier.height(3.dp))
+                                                                        HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
+                                                                        Spacer(Modifier.height(4.dp))
+                                                                    }
+                                                                }
                                                             }
                                                         }
 
@@ -1217,21 +1232,29 @@ fun EditorScreen(
                                                             }
                                                         }
 
-                                                        if (!hideHf && (pFtrText.isNotBlank() || pSetup.showPageNumbers)) {
-                                                            val pgLabel = when (pSetup.pageNumberFormat) {
-                                                                PageNumberFormat.SIMPLE -> "$pNum"
-                                                                PageNumberFormat.PAGE_OF_N -> "$pNum / $totalPagesCount"
-                                                                PageNumberFormat.ROMAN -> romanPageLabel(pNum)
-                                                            }
-                                                            Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                                                                HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
-                                                                Spacer(Modifier.height(3.dp))
-                                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                                    Text(pFtrText, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f))
-                                                                    if (pSetup.showPageNumbers) Text(pgLabel, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f))
+                                                        if (reserveFooter) {
+                                                            Box(
+                                                                modifier = Modifier.fillMaxWidth().height(PageLayoutSpec.FOOTER_RESERVE_PT.dp),
+                                                                contentAlignment = Alignment.BottomStart,
+                                                            ) {
+                                                                if (!hideHf && (pFtrText.isNotBlank() || pSetup.showPageNumbers)) {
+                                                                    val pgLabel = when (pSetup.pageNumberFormat) {
+                                                                        PageNumberFormat.SIMPLE -> "$pNum"
+                                                                        PageNumberFormat.PAGE_OF_N -> "$pNum / $totalPagesCount"
+                                                                        PageNumberFormat.ROMAN -> romanPageLabel(pNum)
+                                                                    }
+                                                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                                                        HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
+                                                                        Spacer(Modifier.height(3.dp))
+                                                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                                            Text(pFtrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f))
+                                                                            if (pSetup.showPageNumbers) Text(pgLabel, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f))
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
+                                                    }
                                                     }
 
                                                     // Floating Overlays & Ink pinned to fixed effW × effH page coordinates

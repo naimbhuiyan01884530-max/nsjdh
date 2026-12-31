@@ -38,6 +38,8 @@ import com.example.data.util.BarcodeQrEngine
 import com.example.data.util.ImageHelper
 import com.example.data.util.ScanFilterHelper
 import com.example.data.util.TableFormulaEngine
+import com.example.ui.editor.PageFragment
+import com.example.ui.editor.PageLayoutSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.FileOutputStream
@@ -154,36 +156,59 @@ object PdfExportEngine {
         val fullContentW = (pageW - mLeft - mRight).coerceAtLeast(100f)
         val colW = (fullContentW - colGap * (colCount - 1)) / colCount
 
-        val topLimit = mTop + if (setup.headerText.isNotBlank()) 18f else 0f
-        val bottomLimit = pageH - mBottom - if (setup.footerText.isNotBlank() || setup.showPageNumbers) 22f else 0f
+        val topLimit = PageLayoutSpec.contentTopLimitPt(setup)
+        val bottomLimit = PageLayoutSpec.contentBottomLimitPt(setup)
+        val pageCap = PageLayoutSpec.pageCapPt(setup)
 
-        val pdf = PdfDocument()
-        var pageNumber = 1
-        var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNumber).create())
-        var canvas = page.canvas
-        var y = topLimit
-        var curCol = 0
-        var lineNumberCounter = 1
-
-        val pageBg = setup.pageColorArgb ?: Color.WHITE
-        val defaultInk = if (isDark(pageBg)) Color.parseColor("#E3E7EE") else Color.parseColor("#1F242D")
-        val mutedInk = if (isDark(pageBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
-
-        val estimatedTotalPages = com.example.ui.editor.paginateBlocks(
+        // Single source of truth: render the exact PageSlices shown on the Editor Canvas
+        val pageSlices = com.example.ui.editor.paginateBlocks(
             blocks = doc.blocks,
             setup = setup,
             footnoteCount = doc.footnotes.size,
             context = context,
-        ).size.coerceAtLeast(1)
+        )
+        val totalPages = pageSlices.size.coerceAtLeast(1)
+
+        // Precompute list & figure counters across doc.blocks so sliced blocks keep exact numbering
+        val numberedByIndex = HashMap<Int, Int>()
+        val figureByIndex = HashMap<Int, Int>()
+        var runningNumber = 0
+        var runningFigure = 0
+        doc.blocks.forEachIndexed { idx, b ->
+            if (b is DocBlock.Paragraph && b.listType == ListType.NUMBERED) {
+                runningNumber++
+                numberedByIndex[idx] = runningNumber
+            } else {
+                runningNumber = 0
+            }
+            if (b is DocBlock.Image) {
+                runningFigure++
+                figureByIndex[idx] = runningFigure
+            }
+        }
+
+        val pdf = PdfDocument()
+        var pageNumber = 0
+        var currentPageObj: PdfDocument.Page? = null
+        var canvas = Canvas()
+        var y = topLimit
+        var curCol = 0
+        var lineNumberCounter = 1
+        var currentPageLeft = mLeft
+        var currentPageRight = mRight
+        var currentFullContentW = fullContentW
+        var currentColW = colW
 
         fun decoratePage(c: Canvas, pNum: Int) {
             val pSetup = setup.effectiveForPage(pNum - 1)
             val pBg = pSetup.pageColorArgb ?: Color.WHITE
             val pDark = isDark(pBg)
             val pMuted = if (pDark) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
+            val effLeft = pSetup.effLeftPtForPage(pNum - 1)
+            val effRight = pSetup.effRightPtForPage(pNum - 1)
 
             c.drawColor(pBg)
-            drawStationery(c, pageW.toFloat(), pageH.toFloat(), mLeft, mRight, mTop, mBottom, pSetup.stationery, pDark)
+            drawStationery(c, pageW.toFloat(), pageH.toFloat(), effLeft, effRight, mTop, mBottom, pSetup.stationery, pDark)
             if (pSetup.showGridlines && pSetup.stationery != StationeryStyle.GRID) {
                 val gp = Paint().apply {
                     color = if (pDark) Color.argb(30, 255, 255, 255) else Color.argb(26, 43, 87, 154)
@@ -214,21 +239,33 @@ object PdfExportEngine {
                 c.restore()
             }
 
-            val effLeft = pSetup.effLeftPtForPage(pNum - 1)
-            val effRight = pSetup.effRightPtForPage(pNum - 1)
             val hideHf = pSetup.differentFirstPage && pNum == 1
             val hdrText = pSetup.headerForPage(pNum - 1)
             val ftrText = pSetup.footerForPage(pNum - 1)
+            val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(72, Color.red(pMuted), Color.green(pMuted), Color.blue(pMuted))
+                strokeWidth = 0.5f
+            }
             if (!hideHf && hdrText.isNotBlank()) {
-                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
-                c.drawText(hdrText, effLeft, mTop - 6f, hp)
+                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(204, Color.red(pMuted), Color.green(pMuted), Color.blue(pMuted))
+                    textSize = 9.5f
+                }
+                val divY = mTop + PageLayoutSpec.HEADER_RESERVE_PT - 4f
+                c.drawText(hdrText, effLeft, mTop + PageLayoutSpec.HEADER_RESERVE_PT - 9f, hp)
+                c.drawLine(effLeft, divY, pageW - effRight, divY, dividerPaint)
             }
             if (!hideHf && (ftrText.isNotBlank() || pSetup.showPageNumbers)) {
-                val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
-                val fy = pageH - mBottom + 14f
+                val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(204, Color.red(pMuted), Color.green(pMuted), Color.blue(pMuted))
+                    textSize = 9.5f
+                }
+                val divY = bottomLimit + 6f
+                val fy = bottomLimit + PageLayoutSpec.FOOTER_RESERVE_PT - 4f
+                c.drawLine(effLeft, divY, pageW - effRight, divY, dividerPaint)
                 if (ftrText.isNotBlank()) c.drawText(ftrText, effLeft, fy, fp)
                 if (pSetup.showPageNumbers) {
-                    val totalDisplay = maxOf(estimatedTotalPages, pNum)
+                    val totalDisplay = maxOf(totalPages, pNum)
                     val label = when (pSetup.pageNumberFormat) {
                         PageNumberFormat.SIMPLE -> "$pNum"
                         PageNumberFormat.PAGE_OF_N -> "$pNum / $totalDisplay"
@@ -239,7 +276,8 @@ object PdfExportEngine {
             }
         }
 
-        fun finishCurrentPageOverlays() {
+        fun finishCurrentPage() {
+            val active = currentPageObj ?: return
             PdfStudioEngine.drawInkAndOverlaysOnCanvas(
                 context = context,
                 canvas = canvas,
@@ -248,173 +286,205 @@ object PdfExportEngine {
                 ink = doc.inkStrokes.filter { it.pageIndex == pageNumber - 1 },
                 overlays = doc.overlays.filter { it.pageIndex == pageNumber - 1 }.sortedBy { it.zIndex },
             )
+            pdf.finishPage(active)
+            currentPageObj = null
         }
 
-        fun newPage() {
-            finishCurrentPageOverlays()
-            pdf.finishPage(page)
+        fun startPdfPage() {
+            finishCurrentPage()
             pageNumber++
-            page = pdf.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNumber).create())
-            canvas = page.canvas
+            val pSetup = setup.effectiveForPage(pageNumber - 1)
+            currentPageLeft = pSetup.effLeftPtForPage(pageNumber - 1)
+            currentPageRight = pSetup.effRightPtForPage(pageNumber - 1)
+            currentFullContentW = (pageW - currentPageLeft - currentPageRight).coerceAtLeast(100f)
+            currentColW = (currentFullContentW - colGap * (colCount - 1)) / colCount
+            val started = pdf.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNumber).create())
+            currentPageObj = started
+            canvas = started.canvas
             decoratePage(canvas, pageNumber)
             y = topLimit
             curCol = 0
         }
 
-        fun advanceColumnOrPage() {
-            if (curCol + 1 < colCount) {
-                curCol++
-                y = topLimit
-            } else newPage()
+        fun drawParagraphFragment(
+            blockIdx: Int,
+            block: DocBlock.Paragraph,
+            startChar: Int?,
+            endChar: Int?,
+            isFirstSlice: Boolean,
+            isLastSlice: Boolean,
+        ) {
+            val pSetup = setup.effectiveForPage(pageNumber - 1)
+            val pBg = pSetup.pageColorArgb ?: Color.WHITE
+            val pInk = if (isDark(pBg)) Color.parseColor("#E3E7EE") else Color.parseColor("#1F242D")
+            val pMuted = if (isDark(pBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
+
+            val isQuoteOrCallout = block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT
+            val extraTop = if (isFirstSlice) PageLayoutSpec.paragraphExtraTopPt(block) else 0f
+            val extraBottom = if (isLastSlice) PageLayoutSpec.paragraphExtraBottomPt(block) else 0f
+            val indentPx = PageLayoutSpec.paragraphIndentPt(block, includeFirstLine = true)
+            val drawW = PageLayoutSpec.paragraphDrawWidthPt(block, currentColW, includeFirstLine = true)
+            val baseSize = block.defaultFontSizeSp.coerceIn(8f, 44f)
+            val isBox = block.borderStyle == com.example.data.model.ParagraphBorderStyle.BOX
+            val isTopBot = block.borderStyle == com.example.data.model.ParagraphBorderStyle.TOP_BOTTOM
+            val isLeftAccent = block.borderStyle == com.example.data.model.ParagraphBorderStyle.LEFT_ACCENT
+            val padLeftInside = when {
+                block.kind == ParagraphKind.CODE -> 10f
+                isBox -> 8f
+                isTopBot -> 4f
+                else -> 0f
+            }
+
+            val layout = com.example.ui.editor.ParagraphLayoutHelper.buildStaticLayout(
+                context = context,
+                block = block,
+                drawW = drawW,
+                defaultInk = pInk,
+                mutedInk = pMuted,
+            )
+            val lineCount = layout.lineCount.coerceAtLeast(1)
+
+            // Resolve visual line indices [firstLine, lastLineExclusive)
+            val firstLine: Int
+            val lastLineExcl: Int
+            if (startChar == null || endChar == null || block.text.isEmpty()) {
+                firstLine = 0
+                lastLineExcl = lineCount
+            } else {
+                val safeStart = startChar.coerceIn(0, block.text.length)
+                val safeEnd = endChar.coerceIn(safeStart, block.text.length)
+                var sLine = 0
+                while (sLine < lineCount - 1 && layout.getLineEnd(sLine) <= safeStart) sLine++
+                var eLine = sLine + 1
+                while (eLine < lineCount && layout.getLineStart(eLine) < safeEnd) eLine++
+                firstLine = sLine
+                lastLineExcl = eLine.coerceIn(firstLine + 1, lineCount)
+            }
+
+            val bandTopInLayout = layout.getLineTop(firstLine).toFloat()
+            val bandBotInLayout = layout.getLineBottom(lastLineExcl - 1).toFloat()
+            val bandH = (bandBotInLayout - bandTopInLayout).coerceAtLeast(1f)
+
+            val topPad = if (isFirstSlice) block.spaceBeforeDp else PageLayoutSpec.CONTINUATION_SLICE_TOP_PAD_PT
+            val botPad = if (isLastSlice) PageLayoutSpec.paragraphSpaceAfterPt(block) else 0f
+
+            val drawX = currentPageLeft + curCol * (currentColW + colGap)
+            val boxTop = y + topPad
+            val bandY = boxTop + extraTop
+            val boxBot = bandY + bandH + extraBottom
+
+            if (setup.showLineNumbers && block.text.isNotBlank() && isFirstSlice) {
+                val lnp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(140, Color.red(pMuted), Color.green(pMuted), Color.blue(pMuted))
+                    textSize = 8f
+                }
+                canvas.drawText("$lineNumberCounter", (drawX - 18f).coerceAtLeast(6f), bandY + baseSize, lnp)
+                lineNumberCounter++
+            }
+
+            // Paragraph background / border decorations matching EditorBlockViews.kt
+            val boxLeft = drawX + block.indentLevel * PageLayoutSpec.INDENT_STEP_PT + block.firstLineIndentDp
+            val boxRight = drawX + currentColW
+            if (block.shadingColorArgb != null && (block.shadingColorArgb ushr 24) > 0) {
+                canvas.drawRect(boxLeft, boxTop, boxRight, boxBot, Paint().apply { color = block.shadingColorArgb })
+            } else if (block.kind == ParagraphKind.CALLOUT) {
+                canvas.drawRoundRect(
+                    RectF(boxLeft, boxTop, boxRight, boxBot),
+                    6f, 6f, Paint().apply { color = Color.argb(22, 43, 87, 154) },
+                )
+            } else if (block.kind == ParagraphKind.CODE) {
+                canvas.drawRoundRect(
+                    RectF(boxLeft, boxTop, boxRight, boxBot),
+                    6f, 6f, Paint().apply { color = Color.argb(16, 128, 138, 155) },
+                )
+            }
+
+            if (isQuoteOrCallout || isLeftAccent) {
+                canvas.drawRect(boxLeft, boxTop, boxLeft + 3f, boxBot, Paint().apply { color = Color.parseColor("#2B579A") })
+            } else if (isBox) {
+                canvas.drawRoundRect(
+                    RectF(boxLeft, boxTop, boxRight, boxBot),
+                    6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(115, 43, 87, 154)
+                        style = Paint.Style.STROKE
+                        strokeWidth = 1f
+                    },
+                )
+            } else if (isTopBot) {
+                val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(102, Color.red(pMuted), Color.green(pMuted), Color.blue(pMuted))
+                    strokeWidth = 0.8f
+                }
+                canvas.drawLine(boxLeft, boxTop, boxRight, boxTop, bp)
+                canvas.drawLine(boxLeft, boxBot, boxRight, boxBot, bp)
+            }
+
+            // List marker only on the first slice
+            if (isFirstSlice && block.listType != ListType.NONE) {
+                val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = pInk
+                    textSize = baseSize
+                    typeface = com.example.ui.theme.resolveAndroidTypeface(
+                        context = context,
+                        key = if (block.kind == ParagraphKind.CODE) "JetBrains Mono" else block.defaultFontFamily,
+                        bold = block.kind.isBoldDefault,
+                        italic = block.kind == ParagraphKind.QUOTE,
+                    )
+                }
+                val prefix = when (block.listType) {
+                    ListType.BULLET -> block.bulletGlyph.glyph
+                    ListType.NUMBERED -> "${numberedByIndex[blockIdx] ?: 1}."
+                    ListType.CHECKLIST -> if (block.isChecked) "☑" else "☐"
+                    ListType.NONE -> null
+                }
+                if (prefix != null) {
+                    val mx = boxLeft + (if (isQuoteOrCallout || isLeftAccent) PageLayoutSpec.QUOTE_BAR_RESERVE_PT else 0f) + padLeftInside
+                    canvas.drawText(prefix, mx, bandY + baseSize * 0.92f, markerPaint)
+                }
+            }
+
+            val textX = drawX + indentPx + padLeftInside
+            canvas.save()
+            canvas.translate(textX, bandY - bandTopInLayout)
+            canvas.clipRect(-4f, bandTopInLayout, drawW + 6f, bandBotInLayout)
+            layout.draw(canvas)
+            canvas.restore()
+
+            y = boxBot + botPad
         }
 
-        decoratePage(canvas, pageNumber)
-        var numberedCounter = 0
-        var figureCounter = 0
-
-        for (block in doc.blocks) {
-            if (block is DocBlock.Paragraph && block.listType == ListType.NUMBERED) numberedCounter++ else numberedCounter = 0
-            val colX = mLeft + curCol * (colW + colGap)
+        fun drawWholeBlock(blockIdx: Int, block: DocBlock) {
+            val pSetup = setup.effectiveForPage(pageNumber - 1)
+            val pageBg = pSetup.pageColorArgb ?: Color.WHITE
+            val defaultInk = if (isDark(pageBg)) Color.parseColor("#E3E7EE") else Color.parseColor("#1F242D")
+            val mutedInk = if (isDark(pageBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
+            val colX = currentPageLeft + curCol * (currentColW + colGap)
 
             when (block) {
-                is DocBlock.PageBreak -> newPage()
+                is DocBlock.PageBreak, is DocBlock.SectionBreak -> Unit // PageSlice already enforces the page boundary
 
                 is DocBlock.CoverPage -> {
-                    if (y > topLimit + 4f) newPage()
                     drawCoverPage(canvas, pageW.toFloat(), pageH.toFloat(), block, pageBg)
                     y = bottomLimit
                 }
 
                 is DocBlock.Divider -> {
-                    if (y + 18f > bottomLimit) advanceColumnOrPage()
-                    val x0 = mLeft + curCol * (colW + colGap)
                     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = mutedInk
                         strokeWidth = if (block.style == DividerStyle.THICK) 2.5f else 0.9f
                         if (block.style == DividerStyle.DASHED) pathEffect = DashPathEffect(floatArrayOf(8f, 5f), 0f)
                     }
-                    canvas.drawLine(x0, y + 8f, x0 + colW, y + 8f, p)
+                    canvas.drawLine(colX, y + 8f, colX + currentColW, y + 8f, p)
                     y += 18f
                 }
 
                 is DocBlock.Paragraph -> {
-                    val isQuoteOrCallout = block.kind == ParagraphKind.QUOTE || block.kind == ParagraphKind.CALLOUT
-                    val indentPx = block.indentLevel * 16f + block.firstLineIndentDp +
-                        (if (block.listType != ListType.NONE) 14f else 0f) +
-                        (if (isQuoteOrCallout) 10f else 0f)
-                    val drawW = (colW - indentPx - 8f).toInt().coerceAtLeast(48)
-                    val baseSize = block.defaultFontSizeSp.coerceIn(8f, 44f)
-                    val pInkSetup = setup.effectiveForPage(pageNumber - 1)
-                    val pBg = pInkSetup.pageColorArgb ?: Color.WHITE
-                    val pInk = if (isDark(pBg)) Color.parseColor("#E3E7EE") else Color.parseColor("#1F242D")
-                    val pMuted = if (isDark(pBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
-
-                    val layout = com.example.ui.editor.ParagraphLayoutHelper.buildStaticLayout(
-                        context = context,
-                        block = block,
-                        drawW = drawW,
-                        defaultInk = pInk,
-                        mutedInk = pMuted,
-                    )
-
-                    val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = pInk
-                        textSize = baseSize
-                        typeface = com.example.ui.theme.resolveAndroidTypeface(
-                            context = context,
-                            key = if (block.kind == ParagraphKind.CODE) "JetBrains Mono" else block.defaultFontFamily,
-                            bold = block.kind.isBoldDefault,
-                            italic = block.kind == ParagraphKind.QUOTE,
-                        )
-                    }
-                    val prefix = when (block.listType) {
-                        ListType.BULLET -> block.bulletGlyph.glyph
-                        ListType.NUMBERED -> "$numberedCounter."
-                        ListType.CHECKLIST -> if (block.isChecked) "☑" else "☐"
-                        ListType.NONE -> null
-                    }
-
-                    val lineCount = layout.lineCount.coerceAtLeast(1)
-                    val spaceBefore = block.spaceBeforeDp
-                    if (y > topLimit + 4f && y + spaceBefore + layout.getLineBottom(0) > bottomLimit) {
-                        advanceColumnOrPage()
-                    } else if (y > topLimit + 4f) {
-                        y += spaceBefore
-                    }
-
-                    // Line-by-line band rendering prevents clipping of multi-page paragraphs!
-                    var lineIdx = 0
-                    while (lineIdx < lineCount) {
-                        val bandStart = lineIdx
-                        val bandTopInLayout = layout.getLineTop(bandStart).toFloat()
-                        val firstLineH = (layout.getLineBottom(bandStart) - layout.getLineTop(bandStart)).toFloat().coerceAtLeast(1f)
-
-                        if (y > topLimit + 4f && y + firstLineH > bottomLimit) {
-                            advanceColumnOrPage()
-                            continue
-                        }
-
-                        var bandEnd = bandStart
-                        while (bandEnd < lineCount) {
-                            val candH = layout.getLineBottom(bandEnd).toFloat() - bandTopInLayout
-                            if (bandEnd > bandStart && y + candH > bottomLimit) break
-                            bandEnd++
-                        }
-
-                        val bandBotInLayout = layout.getLineBottom(bandEnd - 1).toFloat()
-                        val bandH = (bandBotInLayout - bandTopInLayout).coerceAtLeast(1f)
-                        val drawX = mLeft + curCol * (colW + colGap)
-                        val bandY = y
-
-                        val curSetup = setup.effectiveForPage(pageNumber - 1)
-                        val curDark = isDark(curSetup.pageColorArgb ?: Color.WHITE)
-                        val curMuted = if (curDark) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
-
-                        if (setup.showLineNumbers && block.text.isNotBlank() && bandStart == 0) {
-                            val lnp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = Color.argb(140, Color.red(curMuted), Color.green(curMuted), Color.blue(curMuted))
-                                textSize = 8f
-                            }
-                            canvas.drawText("$lineNumberCounter", (drawX - 18f).coerceAtLeast(6f), bandY + baseSize, lnp)
-                            lineNumberCounter++
-                        }
-
-                        if (isQuoteOrCallout) {
-                            if (block.kind == ParagraphKind.CALLOUT) {
-                                canvas.drawRoundRect(
-                                    RectF(drawX, bandY - 2f, drawX + colW, bandY + bandH + 3f),
-                                    6f, 6f, Paint().apply { color = Color.argb(24, 43, 87, 154) },
-                                )
-                            }
-                            canvas.drawRect(drawX, bandY, drawX + 3f, bandY + bandH, Paint().apply { color = Color.parseColor("#2B579A") })
-                        } else if (block.shadingColorArgb != null && (block.shadingColorArgb ushr 24) > 0) {
-                            canvas.drawRect(drawX, bandY - 1f, drawX + colW, bandY + bandH + 1f, Paint().apply { color = block.shadingColorArgb })
-                        } else if (block.kind == ParagraphKind.CODE) {
-                            canvas.drawRect(drawX, bandY - 1f, drawX + colW, bandY + bandH + 1f, Paint().apply { color = Color.argb(16, 128, 138, 155) })
-                        }
-
-                        if (prefix != null && bandStart == 0) {
-                            canvas.drawText(prefix, drawX + block.indentLevel * 16f, bandY + baseSize, markerPaint)
-                        }
-
-                        canvas.save()
-                        canvas.translate(drawX + indentPx, bandY - bandTopInLayout)
-                        canvas.clipRect(-4f, bandTopInLayout, drawW + 6f, bandBotInLayout)
-                        layout.draw(canvas)
-                        canvas.restore()
-
-                        y = bandY + bandH
-                        lineIdx = bandEnd
-                        if (lineIdx < lineCount) {
-                            advanceColumnOrPage()
-                        }
-                    }
-                    y += block.spaceAfterDp.coerceAtLeast(3f)
+                    drawParagraphFragment(blockIdx, block, null, null, isFirstSlice = true, isLastSlice = true)
                 }
 
                 is DocBlock.Table -> {
                     val cols = block.rows.maxOfOrNull { it.size } ?: 1
-                    val cw = colW / cols
+                    val cw = currentColW / cols
                     val pad = 5f
                     val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color.parseColor("#374151") else Color.parseColor("#B0B9C6")
@@ -440,10 +510,10 @@ object PdfExportEngine {
                                 .build()
                         }
                         val rh = (layouts.maxOfOrNull { it.height } ?: 14) + pad * 2f
-                        if (y + rh > bottomLimit && y > topLimit + 4f) newPage()
+                        if (y + rh > bottomLimit && y > topLimit + 4f) startPdfPage()
                         layouts.forEachIndexed { cIdx, sl ->
                             val cell = row[cIdx]
-                            val left = mLeft + cIdx * cw
+                            val left = currentPageLeft + cIdx * cw
                             val rect = RectF(left, y, left + cw, y + rh)
                             val bg = cell.bgColorArgb ?: when {
                                 isHdr && block.stylePreset == TableStylePreset.BLUE_HEADER -> Color.parseColor("#2B579A")
@@ -478,19 +548,18 @@ object PdfExportEngine {
                 is DocBlock.Image -> {
                     val raw = ImageHelper.loadBitmapSyncForPdf(context, block.fileName, 1100)
                     if (raw != null) {
-                        figureCounter++
+                        val figNum = figureByIndex[blockIdx] ?: 1
                         val bmp = ScanFilterHelper.applyFilterAndRotation(raw, block.filterMode, block.rotationDeg)
                         val aspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.2f, 5f)
-                        val maxW = fullContentW * block.widthFraction.coerceIn(0.25f, 1.0f)
-                        val maxH = pageH * 0.52f
+                        val maxW = currentFullContentW * block.widthFraction.coerceIn(0.25f, 1.0f)
+                        val maxH = (pageCap * 0.62f).coerceAtLeast(120f)
                         val dh = (maxW / aspect).coerceAtMost(maxH)
                         val dw = dh * aspect
                         val extraFrameBot = if (block.frameStyle == ImageFrameStyle.POLAROID) 20f else 0f
-                        if (y + dh + extraFrameBot > bottomLimit && y > topLimit + 4f) newPage()
                         val lx = when (block.align) {
-                            DocAlign.LEFT -> mLeft
-                            DocAlign.RIGHT -> pageW - mRight - dw
-                            else -> mLeft + (fullContentW - dw) / 2f
+                            DocAlign.LEFT -> currentPageLeft
+                            DocAlign.RIGHT -> pageW - currentPageRight - dw
+                            else -> currentPageLeft + (currentFullContentW - dw) / 2f
                         }
                         val imgRect = RectF(lx, y, lx + dw, y + dh)
                         when (block.frameStyle) {
@@ -522,7 +591,7 @@ object PdfExportEngine {
                         }
                         y += dh + extraFrameBot + 6f
                         val capText = buildString {
-                            if (block.autoFigureNumber) append("Figure $figureCounter")
+                            if (block.autoFigureNumber) append("Figure $figNum")
                             if (block.autoFigureNumber && block.caption.isNotBlank()) append(": ")
                             append(block.caption)
                         }
@@ -536,26 +605,24 @@ object PdfExportEngine {
 
                 is DocBlock.Chart -> {
                     val ch = 175f
-                    if (y + ch > bottomLimit) newPage()
-                    drawChartOnPdf(canvas, RectF(mLeft, y, mLeft + fullContentW, y + ch), block, defaultInk, mutedInk)
-                    y += ch + 12f
+                    drawChartOnPdf(canvas, RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + ch), block, defaultInk, mutedInk)
+                    y += ch + 10f
                 }
 
                 is DocBlock.Diagram -> {
                     val dh = 120f
-                    if (y + dh > bottomLimit) newPage()
-                    drawDiagramOnPdf(canvas, RectF(mLeft, y, mLeft + fullContentW, y + dh), block, defaultInk)
-                    y += dh + 12f
+                    drawDiagramOnPdf(canvas, RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + dh), block, defaultInk)
+                    y += dh + 10f
                 }
 
                 is DocBlock.Equation -> {
                     val eqInk = block.inkColorArgb ?: defaultInk
-                    val eqFontPt = (if (block.isCompact) 11.5f else 13.5f) * block.scale.coerceIn(0.6f, 2.0f)
+                    val eqFontPt = PageLayoutSpec.equationBaseFontPt(block)
                     val hasBox = block.boxStyle != com.example.data.model.EquationBoxStyle.NONE
-                    val padX = if (hasBox) 11f else 2f
-                    val padY = if (hasBox) (if (block.isCompact) 6f else 9f) else (if (block.isCompact) 2f else 5f)
-                    val captionH = if (block.label.isNotBlank()) (eqFontPt * 1.15f) else 0f
-                    val innerMaxW = (fullContentW - padX * 2f).coerceAtLeast(80f)
+                    val padX = if (hasBox) 12f else 2f
+                    val padY = if (hasBox) (if (block.isCompact) 7f else 11f) else (if (block.isCompact) 3f else 6f)
+                    val captionH = if (block.label.isNotBlank()) 18f else 0f
+                    val innerMaxW = (currentFullContentW - padX * 2f).coerceAtLeast(80f)
                     val (eqW, eqContentH) = com.example.ui.editor.measureMathEquationSizePx(
                         context = context,
                         formula = block.formula,
@@ -566,18 +633,17 @@ object PdfExportEngine {
                     )
                     val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = mutedInk
-                        textSize = (eqFontPt * 0.78f).coerceIn(8.5f, 13f)
+                        textSize = (eqFontPt * 0.72f).coerceIn(8.5f, 13f)
                         typeface = com.example.ui.theme.resolveBengaliTypeface(context, "Noto Serif Bengali", bold = false, italic = false)
                     }
                     val captionW = if (block.label.isNotBlank()) captionPaint.measureText(block.label) else 0f
-                    val tightW = (maxOf(eqW, captionW) + padX * 2f).coerceAtMost(fullContentW)
-                    val eh = (eqContentH + captionH + padY * 2f).coerceAtLeast(eqFontPt * 1.7f)
-                    if (y + eh > bottomLimit) newPage()
+                    val tightW = (maxOf(eqW, captionW) + padX * 2f).coerceAtMost(currentFullContentW)
+                    val eh = (eqContentH + captionH + padY * 2f).coerceAtLeast(28f)
 
                     val boxLeft = when (block.align) {
-                        com.example.data.model.EquationAlign.LEFT -> mLeft
-                        com.example.data.model.EquationAlign.CENTER -> mLeft + (fullContentW - tightW) / 2f
-                        com.example.data.model.EquationAlign.RIGHT -> mLeft + fullContentW - tightW
+                        com.example.data.model.EquationAlign.LEFT -> currentPageLeft
+                        com.example.data.model.EquationAlign.CENTER -> currentPageLeft + (currentFullContentW - tightW) / 2f
+                        com.example.data.model.EquationAlign.RIGHT -> currentPageLeft + currentFullContentW - tightW
                     }
                     val r = RectF(boxLeft, y, boxLeft + tightW, y + eh)
                     if (hasBox) {
@@ -606,15 +672,14 @@ object PdfExportEngine {
                         align = block.align,
                         autoWrap = block.autoWrap,
                     )
-                    y += eh + if (block.isCompact) 4f else 9f
+                    y += eh + if (block.isCompact) 4f else 8f
                 }
 
                 is DocBlock.CodeBlockQr -> {
                     val bmp = if (block.isQr) BarcodeQrEngine.generateQrBitmap(block.payload, 7) else BarcodeQrEngine.generateCode128Bitmap(block.payload, 110, 2)
                     val dw = if (block.isQr) 96f else 190f
                     val dh = if (block.isQr) 96f else 62f
-                    if (y + dh + 16f > bottomLimit) newPage()
-                    val lx = mLeft + (fullContentW - dw) / 2f
+                    val lx = currentPageLeft + (currentFullContentW - dw) / 2f
                     canvas.drawBitmap(bmp, null, RectF(lx, y, lx + dw, y + dh), Paint(Paint.FILTER_BITMAP_FLAG))
                     bmp.recycle()
                     y += dh + 8f
@@ -633,9 +698,9 @@ object PdfExportEngine {
                     canvas.drawText(block.title, colX, y + 12f, tp); y += 22f
                     val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 10.5f }
                     headings.forEach { h ->
-                        if (y + 16f > bottomLimit) newPage()
+                        if (y + 16f > bottomLimit) startPdfPage()
                         val ind = if (h.kind == ParagraphKind.HEADING_2) 12f else if (h.kind == ParagraphKind.HEADING_3) 24f else 0f
-                        canvas.drawText(h.text, mLeft + ind, y + 10f, rp); y += 16f
+                        canvas.drawText(h.text, currentPageLeft + ind, y + 10f, rp); y += 16f
                     }
                     y += 8f
                 }
@@ -651,26 +716,23 @@ object PdfExportEngine {
                         }
                     }
                     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 13f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-                    canvas.drawText(block.title, mLeft, y + 12f, tp); y += 22f
+                    canvas.drawText(block.title, currentPageLeft, y + 12f, tp); y += 22f
                     val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 10.5f }
                     figs.forEach { f ->
-                        if (y + 16f > bottomLimit) newPage()
-                        canvas.drawText("• $f", mLeft, y + 10f, rp); y += 15f
+                        if (y + 16f > bottomLimit) startPdfPage()
+                        canvas.drawText("• $f", currentPageLeft, y + 10f, rp); y += 15f
                     }
                     y += 8f
                 }
 
                 is DocBlock.Bibliography -> {
                     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 13f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-                    canvas.drawText(block.title, mLeft, y + 12f, tp); y += 22f
+                    canvas.drawText(block.title, currentPageLeft, y + 12f, tp); y += 22f
                 }
-
-                is DocBlock.SectionBreak -> newPage()
 
                 is DocBlock.WordArt -> {
                     val wh = 48f
-                    if (y + wh > bottomLimit && y > topLimit + 4f) newPage()
-                    val r = RectF(mLeft, y, mLeft + fullContentW, y + wh)
+                    val r = RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + wh)
                     val (c1, c2) = when (block.style) {
                         com.example.data.model.WordArtStyle.GRADIENT_BLUE -> 0xFF1E3A8A.toInt() to 0xFF0EA5E9.toInt()
                         com.example.data.model.WordArtStyle.SUNSET -> 0xFFDC2626.toInt() to 0xFFF97316.toInt()
@@ -698,13 +760,12 @@ object PdfExportEngine {
                         }
                     }
                     canvas.drawText(block.text.ifBlank { "WordArt" }, r.centerX(), r.centerY() + 7f, wp)
-                    y += wh + 10f
+                    y += wh + 8f
                 }
 
                 is DocBlock.FormField -> {
                     val fh = 32f
-                    if (y + fh > bottomLimit && y > topLimit + 4f) newPage()
-                    val r = RectF(mLeft, y, mLeft + fullContentW, y + fh)
+                    val r = RectF(currentPageLeft, y, currentPageLeft + currentFullContentW, y + fh)
                     canvas.drawRoundRect(r, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(14, 43, 87, 154) })
                     canvas.drawRoundRect(r, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CBD5E1"); style = Paint.Style.STROKE; strokeWidth = 0.8f })
                     val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 10f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
@@ -717,11 +778,8 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.McqGroup -> {
-                    val optRows = if (block.twoColumns) (block.options.size + 1) / 2 else block.options.size
-                    val mh = 22f + optRows * 16f + 10f
-                    if (y + mh > bottomLimit && y > topLimit + 4f) newPage()
                     val qp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 11f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-                    canvas.drawText(block.question, mLeft, y + 12f, qp)
+                    canvas.drawText(block.question, currentPageLeft, y + 12f, qp)
                     y += 20f
                     val op = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 10f }
                     val labels = if (block.bengaliLabels) listOf("ক", "খ", "গ", "ঘ", "ঙ") else listOf("A", "B", "C", "D", "E")
@@ -730,11 +788,11 @@ object PdfExportEngine {
                         val text = "($lbl) $opt"
                         if (block.twoColumns) {
                             val col = i % 2
-                            val ox = mLeft + col * (fullContentW / 2f) + 8f
+                            val ox = currentPageLeft + col * (currentFullContentW / 2f) + 8f
                             canvas.drawText(text, ox, y + 10f, op)
                             if (col == 1 || i == block.options.lastIndex) y += 16f
                         } else {
-                            canvas.drawText(text, mLeft + 10f, y + 10f, op)
+                            canvas.drawText(text, currentPageLeft + 10f, y + 10f, op)
                             y += 16f
                         }
                     }
@@ -744,42 +802,72 @@ object PdfExportEngine {
                 is DocBlock.IndexBlock -> {
                     val entries = com.example.ui.editor.buildAzIndexEntries(doc.blocks)
                     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 13f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-                    canvas.drawText(block.title, mLeft, y + 12f, tp); y += 20f
+                    canvas.drawText(block.title, currentPageLeft, y + 12f, tp); y += 20f
                     val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 10.5f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
                     val ep = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = defaultInk; textSize = 9.5f }
                     entries.take(12).forEach { (letter, terms) ->
-                        if (y + 15f > bottomLimit) newPage()
-                        canvas.drawText("$letter — ", mLeft, y + 10f, lp)
-                        canvas.drawText(terms.joinToString(", ").take(72), mLeft + 24f, y + 10f, ep)
+                        if (y + 15f > bottomLimit) startPdfPage()
+                        canvas.drawText("$letter — ", currentPageLeft, y + 10f, lp)
+                        canvas.drawText(terms.joinToString(", ").take(72), currentPageLeft + 24f, y + 10f, ep)
                         y += 15f
                     }
                     y += 8f
                 }
 
                 is DocBlock.CrossRef -> {
-                    if (y + 20f > bottomLimit && y > topLimit + 4f) newPage()
                     val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B579A"); textSize = 10f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC) }
-                    canvas.drawText("${block.prefix} ${block.label}".trim(), mLeft, y + 12f, rp)
+                    canvas.drawText("${block.prefix} ${block.label}".trim(), currentPageLeft, y + 12f, rp)
                     y += 20f
                 }
             }
         }
 
-        // Render footnotes / endnotes
+        // Render every PageSlice identically 1:1 with Editor Canvas
+        for (slice in pageSlices) {
+            startPdfPage()
+            for (frag in slice.fragments) {
+                when (frag) {
+                    is PageFragment.ParagraphSlice -> {
+                        val block = doc.blocks.getOrNull(frag.blockIndex) as? DocBlock.Paragraph ?: continue
+                        drawParagraphFragment(
+                            blockIdx = frag.blockIndex,
+                            block = block,
+                            startChar = frag.startChar,
+                            endChar = frag.endChar,
+                            isFirstSlice = frag.isFirstSlice,
+                            isLastSlice = frag.isLastSlice,
+                        )
+                    }
+                    is PageFragment.WholeBlock -> {
+                        val block = doc.blocks.getOrNull(frag.blockIndex) ?: continue
+                        drawWholeBlock(frag.blockIndex, block)
+                    }
+                }
+            }
+        }
+
+        if (currentPageObj == null) {
+            startPdfPage()
+        }
+
+        // Render footnotes / endnotes on the final page
         if (doc.footnotes.isNotEmpty()) {
-            if (y + 30f > bottomLimit) newPage()
-            canvas.drawLine(mLeft, y + 6f, mLeft + 110f, y + 6f, Paint().apply { color = mutedInk; strokeWidth = 0.7f })
+            val pSetup = setup.effectiveForPage(pageNumber - 1)
+            val pBg = pSetup.pageColorArgb ?: Color.WHITE
+            val pMuted = if (isDark(pBg)) Color.parseColor("#9AA4B4") else Color.parseColor("#5A6472")
+            if (y + 30f > bottomLimit && y > topLimit + 4f) startPdfPage()
+            canvas.drawLine(currentPageLeft, y + 6f, currentPageLeft + 110f, y + 6f, Paint().apply { color = pMuted; strokeWidth = 0.7f })
             y += 14f
-            val fnp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = mutedInk; textSize = 9f }
+            val fnp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pMuted; textSize = 9.5f }
             doc.footnotes.forEach { fn ->
-                if (y + 13f > bottomLimit) newPage()
-                canvas.drawText("[${fn.index}] ${fn.text}", mLeft, y + 8f, fnp)
+                if (y + 13f > bottomLimit && y > topLimit + 4f) startPdfPage()
+                val label = if (fn.isEndnote) "[e${fn.index}]" else "[${fn.index}]"
+                canvas.drawText("$label ${fn.text}", currentPageLeft, y + 8f, fnp)
                 y += 13f
             }
         }
 
-        finishCurrentPageOverlays()
-        pdf.finishPage(page)
+        finishCurrentPage()
         return pdf
     }
 

@@ -64,10 +64,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
@@ -79,12 +82,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
@@ -189,7 +194,8 @@ fun ParagraphBlockItem(
     }
 
     val baseFont = if (block.kind == ParagraphKind.CODE) JetBrainsMonoFontFamily else resolveFontFamily(block.defaultFontFamily)
-    val baseSize = (block.defaultFontSizeSp * zoomScale).coerceIn(10f, 76f)
+    val baseSize = (block.defaultFontSizeSp * zoomScale).coerceIn(8f, 44f)
+    val exactLineH = (PageLayoutSpec.paragraphLineHeightPt(block) * zoomScale)
     val fxShadow = when (block.textEffect) {
         TextEffectStyle.SHADOW -> Shadow(color = inkColor.copy(alpha = 0.42f), offset = Offset(2f, 2f), blurRadius = 4f)
         TextEffectStyle.OUTLINE -> Shadow(color = inkColor.copy(alpha = 0.7f), offset = Offset(0f, 0f), blurRadius = 2.5f)
@@ -199,7 +205,12 @@ fun ParagraphBlockItem(
     val textStyle = TextStyle(
         fontFamily = baseFont,
         fontSize = baseSize.sp,
-        lineHeight = (baseSize * block.lineSpacingMultiplier).sp,
+        lineHeight = exactLineH.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None,
+        ),
         letterSpacing = if (block.letterSpacingSp != 0f) block.letterSpacingSp.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
         textDirection = if (block.isRtl) TextDirection.Rtl else TextDirection.Content,
         shadow = fxShadow,
@@ -221,16 +232,30 @@ fun ParagraphBlockItem(
         block.kind == ParagraphKind.CODE -> inkColor.copy(alpha = 0.06f)
         else -> Color.Transparent
     }
+    val activeBarColor = if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.72f)
+    val showLeftBarOverlay = isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (dimmed) 0.34f else 1f)
             .padding(
-                start = (block.indentLevel * 18 + block.firstLineIndentDp).dp,
+                start = (block.indentLevel * PageLayoutSpec.INDENT_STEP_PT + block.firstLineIndentDp).dp,
                 top = block.spaceBeforeDp.dp,
-                bottom = block.spaceAfterDp.dp,
+                bottom = PageLayoutSpec.paragraphSpaceAfterPt(block).dp,
             )
+            .drawBehind {
+                if (showLeftBarOverlay) {
+                    val barW = 2.5.dp.toPx()
+                    val barH = minOf(size.height, 20.dp.toPx())
+                    drawRoundRect(
+                        color = activeBarColor,
+                        topLeft = Offset(-5.5.dp.toPx(), 1.dp.toPx()),
+                        size = Size(barW, barH),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    )
+                }
+            }
             .clip(RoundedCornerShape(if (isQuoteOrCallout || block.kind == ParagraphKind.CODE || block.borderStyle == ParagraphBorderStyle.BOX) 6.dp else 0.dp))
             .background(containerBg)
             .let { mod ->
@@ -257,17 +282,6 @@ fun ParagraphBlockItem(
             )
         }
 
-        if (isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT) {
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .height(22.dp)
-                    .padding(top = 2.dp)
-                    .background(if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.78f), RoundedCornerShape(2.dp))
-            )
-            Spacer(Modifier.width(5.dp))
-        }
-
         if (isQuoteOrCallout || block.borderStyle == ParagraphBorderStyle.LEFT_ACCENT) {
             Box(
                 modifier = Modifier
@@ -275,23 +289,26 @@ fun ParagraphBlockItem(
                     .height(26.dp)
                     .background(primary.copy(alpha = 0.78f), RoundedCornerShape(2.dp))
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width((PageLayoutSpec.QUOTE_BAR_RESERVE_PT - 3f).dp))
         }
 
         when (block.listType) {
             ListType.BULLET -> {
-                Text(
-                    text = block.bulletGlyph.glyph,
-                    style = textStyle.copy(fontWeight = FontWeight.Bold, color = primary),
-                    modifier = Modifier.padding(end = 8.dp),
-                )
+                Box(modifier = Modifier.width(PageLayoutSpec.LIST_MARKER_RESERVE_PT.dp), contentAlignment = Alignment.TopStart) {
+                    Text(
+                        text = block.bulletGlyph.glyph,
+                        style = textStyle.copy(fontWeight = FontWeight.Bold, color = primary),
+                    )
+                }
             }
             ListType.NUMBERED -> {
-                Text(
-                    text = formatListMarker(numberIndex, block.numberingStyle),
-                    style = textStyle.copy(color = primary, fontWeight = FontWeight.Medium),
-                    modifier = Modifier.padding(end = 6.dp),
-                )
+                Box(modifier = Modifier.width(PageLayoutSpec.LIST_MARKER_RESERVE_PT.dp), contentAlignment = Alignment.TopStart) {
+                    Text(
+                        text = formatListMarker(numberIndex, block.numberingStyle),
+                        style = textStyle.copy(color = primary, fontWeight = FontWeight.Medium),
+                        maxLines = 1,
+                    )
+                }
             }
             ListType.CHECKLIST -> {
                 Box(
@@ -493,11 +510,18 @@ fun ParagraphSliceItem(
     }
 
     val baseFont = if (block.kind == ParagraphKind.CODE) JetBrainsMonoFontFamily else resolveFontFamily(block.defaultFontFamily)
-    val baseSize = (block.defaultFontSizeSp * zoomScale).coerceIn(10f, 76f)
+    val baseSize = (block.defaultFontSizeSp * zoomScale).coerceIn(8f, 44f)
+    val exactLineH = (PageLayoutSpec.paragraphLineHeightPt(block) * zoomScale)
     val textStyle = TextStyle(
         fontFamily = baseFont,
         fontSize = baseSize.sp,
-        lineHeight = (baseSize * block.lineSpacingMultiplier).sp,
+        lineHeight = exactLineH.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None,
+        ),
+        letterSpacing = if (block.letterSpacingSp != 0f) block.letterSpacingSp.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
         fontWeight = if (block.kind.isBoldDefault) FontWeight.Bold else FontWeight.Normal,
         fontStyle = if (block.kind == ParagraphKind.QUOTE) FontStyle.Italic else FontStyle.Normal,
         color = when (block.kind) {
@@ -515,6 +539,8 @@ fun ParagraphSliceItem(
         block.kind == ParagraphKind.CODE -> inkColor.copy(alpha = 0.06f)
         else -> Color.Transparent
     }
+    val activeBarColor = if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.72f)
+    val showLeftBarOverlay = isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT
 
     Row(
         modifier = Modifier
@@ -522,15 +548,27 @@ fun ParagraphSliceItem(
             .bringIntoViewRequester(bringIntoView)
             .alpha(if (dimmed) 0.34f else 1f)
             .padding(
-                start = (block.indentLevel * 18 + if (slice.isFirstSlice) block.firstLineIndentDp else 0f).dp,
-                top = if (slice.isFirstSlice) block.spaceBeforeDp.dp else 0.dp,
-                bottom = if (slice.isLastSlice) block.spaceAfterDp.dp else 0.dp,
+                start = (block.indentLevel * PageLayoutSpec.INDENT_STEP_PT + if (slice.isFirstSlice) block.firstLineIndentDp else 0f).dp,
+                top = if (slice.isFirstSlice) block.spaceBeforeDp.dp else PageLayoutSpec.CONTINUATION_SLICE_TOP_PAD_PT.dp,
+                bottom = if (slice.isLastSlice) PageLayoutSpec.paragraphSpaceAfterPt(block).dp else 0.dp,
             )
+            .drawBehind {
+                if (showLeftBarOverlay) {
+                    val barW = 2.5.dp.toPx()
+                    val barH = minOf(size.height, 20.dp.toPx())
+                    drawRoundRect(
+                        color = activeBarColor,
+                        topLeft = Offset(-5.5.dp.toPx(), 1.dp.toPx()),
+                        size = Size(barW, barH),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    )
+                }
+            }
             .clip(RoundedCornerShape(if (isQuoteOrCallout || block.kind == ParagraphKind.CODE || block.borderStyle == ParagraphBorderStyle.BOX) 6.dp else 0.dp))
             .background(containerBg)
             .let { mod ->
-                if (isQuoteOrCallout) mod.padding(start = 0.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
-                else if (block.kind == ParagraphKind.CODE) mod.padding(horizontal = 10.dp, vertical = 4.dp)
+                if (isQuoteOrCallout) mod.padding(start = 0.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                else if (block.kind == ParagraphKind.CODE) mod.padding(horizontal = 10.dp, vertical = 8.dp)
                 else mod
             },
         verticalAlignment = Alignment.Top,
@@ -547,17 +585,6 @@ fun ParagraphSliceItem(
             Spacer(Modifier.width(24.dp))
         }
 
-        if (isActive && !isQuoteOrCallout && block.borderStyle != ParagraphBorderStyle.LEFT_ACCENT) {
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .height(20.dp)
-                    .padding(top = 2.dp)
-                    .background(if (block.locked) Color(0xFFE07A5F) else primary.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
-            )
-            Spacer(Modifier.width(5.dp))
-        }
-
         if (isQuoteOrCallout || block.borderStyle == ParagraphBorderStyle.LEFT_ACCENT) {
             Box(
                 modifier = Modifier
@@ -565,24 +592,27 @@ fun ParagraphSliceItem(
                     .height(26.dp)
                     .background(primary.copy(alpha = 0.78f), RoundedCornerShape(2.dp))
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width((PageLayoutSpec.QUOTE_BAR_RESERVE_PT - 3f).dp))
         }
 
         if (slice.isFirstSlice) {
             when (block.listType) {
                 ListType.BULLET -> {
-                    Text(
-                        text = block.bulletGlyph.glyph,
-                        style = textStyle.copy(fontWeight = FontWeight.Bold, color = primary),
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
+                    Box(modifier = Modifier.width(PageLayoutSpec.LIST_MARKER_RESERVE_PT.dp), contentAlignment = Alignment.TopStart) {
+                        Text(
+                            text = block.bulletGlyph.glyph,
+                            style = textStyle.copy(fontWeight = FontWeight.Bold, color = primary),
+                        )
+                    }
                 }
                 ListType.NUMBERED -> {
-                    Text(
-                        text = formatListMarker(numberIndex, block.numberingStyle),
-                        style = textStyle.copy(color = primary, fontWeight = FontWeight.Medium),
-                        modifier = Modifier.padding(end = 6.dp),
-                    )
+                    Box(modifier = Modifier.width(PageLayoutSpec.LIST_MARKER_RESERVE_PT.dp), contentAlignment = Alignment.TopStart) {
+                        Text(
+                            text = formatListMarker(numberIndex, block.numberingStyle),
+                            style = textStyle.copy(color = primary, fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                        )
+                    }
                 }
                 ListType.CHECKLIST -> {
                     Box(
@@ -615,7 +645,7 @@ fun ParagraphSliceItem(
                 )
             }
         } else if (block.listType != ListType.NONE) {
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(PageLayoutSpec.LIST_MARKER_RESERVE_PT.dp))
         }
 
         BasicTextField(
