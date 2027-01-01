@@ -260,9 +260,7 @@ object PdfExportEngine {
                     color = Color.argb(204, Color.red(pMuted), Color.green(pMuted), Color.blue(pMuted))
                     textSize = 9.5f
                 }
-                val divY = bottomLimit + 6f
-                val fy = bottomLimit + PageLayoutSpec.FOOTER_RESERVE_PT - 4f
-                c.drawLine(effLeft, divY, pageW - effRight, divY, dividerPaint)
+                val fy = bottomLimit + PageLayoutSpec.FOOTER_RESERVE_PT - 6f
                 if (ftrText.isNotBlank()) {
                     val ftrX = if (pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) pageW - effRight - fp.measureText(ftrText) else effLeft
                     c.drawText(ftrText, ftrX, fy, fp)

@@ -44,7 +44,8 @@ import kotlin.math.roundToInt
  */
 object PageLayoutSpec {
     const val HEADER_RESERVE_PT = 22f
-    const val FOOTER_RESERVE_PT = 24f
+    const val FOOTER_RESERVE_PT = 32f
+    const val CONTENT_BOTTOM_GUARD_PT = 12f
     const val INDENT_STEP_PT = 16f
     const val LIST_MARKER_RESERVE_PT = 16f
     const val QUOTE_BAR_RESERVE_PT = 10f
@@ -63,7 +64,7 @@ object PageLayoutSpec {
         setup.effHeightPt().toFloat().coerceAtLeast(220f) - setup.effBottomPt() - footerReservePt(setup)
 
     fun pageCapPt(setup: PageSetup): Float =
-        (contentBottomLimitPt(setup) - contentTopLimitPt(setup)).coerceAtLeast(110f)
+        (contentBottomLimitPt(setup) - contentTopLimitPt(setup) - CONTENT_BOTTOM_GUARD_PT).coerceAtLeast(110f)
 
     fun paragraphLineHeightPt(block: DocBlock.Paragraph): Float {
         val baseSize = block.defaultFontSizeSp.coerceIn(8f, 44f)
@@ -649,7 +650,7 @@ private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pa
                 block.formula.contains("\\int") || block.formula.contains("\\begin") || block.formula.contains("\\mat")
             max(28f, nl * (basePt * 1.65f) + if (hasTall) 18f else 8f)
         }
-        (measuredH + boxPadY + captionH).coerceAtLeast(28f)
+        (measuredH + boxPadY + captionH + 6f).coerceAtLeast(30f)
     }
     is DocBlock.CodeBlockQr -> if (block.isQr) 118f else 84f
     is DocBlock.CoverPage -> pageCap

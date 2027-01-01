@@ -330,6 +330,31 @@ object AiMathNormalizer {
                     i += 2 + skipExtra
                     continue
                 }
+
+                // Case B: Already-broken AI import: Paragraph("... satisfy $") + Equation("k_i = ...") + Paragraph("$ for ...")
+                val nextTail = if (i + 2 < blocks.size) blocks[i + 2] as? DocBlock.Paragraph else null
+                val leftHasStrayDollar = trimmedEnd.endsWith("$")
+                val rightHasStrayDollar = nextTail?.text?.trimStart()?.startsWith("$") == true
+                if (leftHasStrayDollar && rightHasStrayDollar && nextTail != null) {
+                    val leftClean = trimmedEnd.dropLast(1).trimEnd('$')
+                    val rightClean = nextTail.text.trimStart().drop(1).trimStart('$')
+                    val (_, cleanF, _) = trimProseFromFormula(nextEq.formula)
+                    val innerF = cleanF.ifBlank { nextEq.formula.trim() }
+                    val merged = "$leftClean \$$innerF\$ $rightClean".replace(Regex("""[ \t]{2,}"""), " ").trim()
+                    joinedSplits++
+                    pass1.add(cur.copy(text = merged, spans = emptyList()))
+                    i += 3
+                    continue
+                }
+                if (leftHasStrayDollar && !isDisplayWorthyMath(nextEq.formula)) {
+                    val leftClean = trimmedEnd.dropLast(1).trimEnd('$')
+                    val (_, cleanF, _) = trimProseFromFormula(nextEq.formula)
+                    val merged = "$leftClean \$${cleanF.ifBlank { nextEq.formula.trim() }}\$"
+                    joinedSplits++
+                    pass1.add(cur.copy(text = merged, spans = emptyList()))
+                    i += 2
+                    continue
+                }
             }
 
             if (cur is DocBlock.Equation) {
@@ -349,8 +374,9 @@ object AiMathNormalizer {
                 continue
             }
 
-            if (cur is DocBlock.Paragraph && !cur.locked && (cur.text.contains('\\') || cur.text.contains("$$") || cur.text.contains('\u00A0'))) {
-                val norm = normalizeAiMathText(cur.text)
+            if (cur is DocBlock.Paragraph && !cur.locked && (cur.text.contains('\\') || cur.text.contains('$') || cur.text.contains('\u00A0'))) {
+                val cleanedStray = cur.text.replace(Regex("""(\d)\$\$(\\?[a-zA-Z])"""), "$1$2")
+                val norm = normalizeAiMathText(cleanedStray)
                 healedSpaces += norm.healedSpaces
                 joinedSplits += norm.healedBreaks
                 val split = MathAutoDetector.splitEmbeddedLatexBlocks(norm.text)
@@ -365,14 +391,15 @@ object AiMathNormalizer {
                         if (!part.isMath) {
                             buf.append(part.text)
                         } else {
-                            val wasExplicit = part.text.startsWith("$$") || part.text.startsWith("\\[") || part.text.contains("\\begin{")
+                            val wasExplicit = part.isExplicitDisplay || part.text.contains("\\begin{")
+                            val keepInline = part.isExplicitInline && !wasExplicit
                             val (lead, cleanF, trail) = trimProseFromFormula(part.text)
                             if (lead.isNotBlank()) proseLeaksFixed++
                             if (trail.isNotBlank()) proseLeaksFixed++
                             val valid = validateLatex(cleanF) == null && cleanF.isNotBlank()
                             if (!valid) {
                                 buf.append(part.text)
-                            } else if (isDisplayWorthyMath(cleanF, wasExplicit)) {
+                            } else if (!keepInline && isDisplayWorthyMath(cleanF, wasExplicit)) {
                                 if (lead.isNotBlank()) buf.append(lead)
                                 flushBuf()
                                 pass1.add(

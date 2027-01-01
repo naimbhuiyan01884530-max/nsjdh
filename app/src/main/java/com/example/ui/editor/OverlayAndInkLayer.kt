@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.RotateRight
@@ -23,6 +24,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -177,6 +182,8 @@ fun PageInkAndOverlayLayer(
     onEraseAt: (NormalizedPoint) -> Unit,
     onSelectOverlay: (String?) -> Unit,
     onUpdateOverlay: (PageOverlayItem) -> Unit,
+    freeTextMode: Boolean = false,
+    onPlaceFreeTextAt: ((Float, Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val pageStrokes = remember(inkStrokes, pageIndex) { inkStrokes.filter { it.pageIndex == pageIndex } }
@@ -198,7 +205,7 @@ fun PageInkAndOverlayLayer(
         val boxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
         // Tap empty area to deselect overlay when in OVERLAY mode
-        if (toolMode == EditorToolMode.OVERLAY && selectedOverlayId != null) {
+        if (toolMode == EditorToolMode.OVERLAY && selectedOverlayId != null && !freeTextMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -206,6 +213,41 @@ fun PageInkAndOverlayLayer(
                         detectTapGestures { onSelectOverlay(null) }
                     },
             )
+        }
+
+        // MS Word-style Click-Anywhere-to-Type overlay
+        if (freeTextMode && onPlaceFreeTextAt != null) {
+            val latestPlace by rememberUpdatedState(onPlaceFreeTextAt)
+            val tint = MaterialTheme.colorScheme.primary
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(tint.copy(alpha = 0.04f))
+                    .pointerInput(pageIndex, boxW, boxH) {
+                        detectTapGestures { off ->
+                            latestPlace(
+                                (off.x / boxW).coerceIn(0.02f, 0.92f),
+                                (off.y / boxH).coerceIn(0.02f, 0.92f),
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = tint,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.padding(top = 12.dp),
+                ) {
+                    Text(
+                        text = "Tap anywhere to type",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
 
         // Draggable / Resizable / Rotatable Floating Overlays
@@ -485,6 +527,8 @@ private fun OverlayItemBox(
             },
     ) {
         // Inner visual body (supports Flip H/V, Drop Shadow, Clip Mask & opacity independently from border and handles!)
+        val isEditableTextOverlay = isSelected && !item.locked &&
+            (item.kind == OverlayKind.TEXT_BOX || item.kind == OverlayKind.STICKY_NOTE || item.kind == OverlayKind.CALLOUT)
         val maskClipShape = remember(item.maskShape, item.cornerRadiusDp) { overlayMaskToShape(item.maskShape, item.cornerRadiusDp) }
         Box(
             modifier = Modifier
@@ -502,7 +546,42 @@ private fun OverlayItemBox(
                 }
                 .alpha(item.opacity.coerceIn(0.08f, 1f)),
         ) {
-            OverlayVisualContent(item = item, bmp = bmp)
+            if (!isEditableTextOverlay) {
+                OverlayVisualContent(item = item, bmp = bmp)
+            }
+        }
+
+        // Direct on-canvas editing for selected floating TEXT_BOX (true click-anywhere-to-type!)
+        if (isEditableTextOverlay) {
+            val fr = remember(item.id) { FocusRequester() }
+            LaunchedEffect(item.id) {
+                if (item.text.isEmpty()) runCatching { fr.requestFocus() }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.4.dp, borderColor, RoundedCornerShape(3.dp))
+                    .padding(6.dp),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                BasicTextField(
+                    value = item.text,
+                    onValueChange = { txt -> latestOnUpdate(item.copy(text = txt)) },
+                    textStyle = TextStyle(color = Color(item.textColorArgb), fontSize = 12.sp),
+                    cursorBrush = SolidColor(borderColor),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusRequester(fr),
+                    decorationBox = { inner ->
+                        Box {
+                            if (item.text.isEmpty()) {
+                                Text("Type here...", color = Color(item.textColorArgb).copy(alpha = 0.45f), fontSize = 12.sp)
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
         }
 
         // Unflipped, full-opacity stable selection frame + gesture catcher
@@ -510,11 +589,11 @@ private fun OverlayItemBox(
             modifier = Modifier
                 .fillMaxSize()
                 .let { mod ->
-                    if (isSelected) mod.border(1.8.dp, borderColor, RoundedCornerShape(3.dp))
+                    if (isSelected && !isEditableTextOverlay) mod.border(1.8.dp, borderColor, RoundedCornerShape(3.dp))
                     else mod
                 }
                 .let { mod ->
-                    if (!interactive) mod
+                    if (!interactive || isEditableTextOverlay) mod
                     else if (item.locked) {
                         mod.pointerInput(item.id, true) {
                             detectTapGestures(onTap = { latestOnSelect() })
@@ -833,16 +912,22 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
         }
         OverlayKind.TEXT_BOX, OverlayKind.STICKY_NOTE, OverlayKind.CALLOUT -> {
             val bg = if (item.kind == OverlayKind.STICKY_NOTE && (item.fillArgb ushr 24) == 0) Color(0xFFFFF4B8) else Color(item.fillArgb)
+            val showBorder = item.strokeWidthDp > 0.1f && (item.strokeArgb ushr 24) > 0
             Box(
                 Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(rad))
                     .background(bg)
-                    .border(item.strokeWidthDp.coerceAtLeast(0.5f).dp, Color(item.strokeArgb), RoundedCornerShape(rad))
+                    .let { m -> if (showBorder) m.border(item.strokeWidthDp.dp, Color(item.strokeArgb), RoundedCornerShape(rad)) else m }
                     .padding(6.dp),
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = Alignment.TopStart,
             ) {
-                Text(item.text.ifBlank { item.kind.label }, fontSize = 12.sp, color = Color(item.textColorArgb), textAlign = TextAlign.Start)
+                Text(
+                    text = if (item.text.isBlank()) (if (item.kind == OverlayKind.TEXT_BOX && !showBorder) "" else item.kind.label) else item.text,
+                    fontSize = 12.sp,
+                    color = Color(item.textColorArgb),
+                    textAlign = TextAlign.Start,
+                )
             }
         }
         else -> {

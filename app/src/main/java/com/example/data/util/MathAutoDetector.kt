@@ -30,6 +30,8 @@ data class TextMathPart(
     val endIndex: Int,
     val text: String,
     val caption: String = "",
+    val isExplicitDisplay: Boolean = false,
+    val isExplicitInline: Boolean = false,
 )
 
 /**
@@ -40,7 +42,7 @@ data class TextMathPart(
 object MathAutoDetector {
 
     private val StrongLatexCmdRegex = Regex(
-        """\\(frac|dfrac|tfrac|cfrac|binom|sqrt|sum|prod|int|iint|iiint|oint|lim|limsup|liminf|partial|nabla|left|right|begin|mathbf|boldsymbol|mathbb|mathcal|mathrm|text|vec|hat|bar|overline|underline|tilde|dot|ddot|boxed|cancel|mat|xrightarrow|xleftarrow|alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|infty|pm|mp|times|cdot|div|neq|leq|geq|le|ge|approx|equiv|propto|forall|exists|subset|subseteq|cup|cap|in|notin|Rightarrow|Leftrightarrow|rightarrow|leftarrow|to|sin|cos|tan|log|ln|exp|det)\b"""
+        """\\(frac|dfrac|tfrac|cfrac|binom|sqrt|sum|prod|int|iint|iiint|oint|lim|limsup|liminf|partial|nabla|left|right|begin|mathbf|boldsymbol|mathbb|mathcal|mathrm|text|textbf|textit|textrm|displaystyle|textstyle|vec|hat|bar|overline|underline|tilde|dot|ddot|boxed|cancel|mat|xrightarrow|xleftarrow|vert|Vert|mid|parallel|perp|hbar|ell|Re|Im|dag|dagger|prime|star|circ|bullet|oplus|otimes|langle|rangle|lfloor|rfloor|lceil|rceil|alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|infty|pm|mp|times|cdot|div|neq|leq|geq|le|ge|ll|gg|sim|simeq|cong|approx|equiv|propto|forall|exists|subset|subseteq|cup|cap|in|notin|neg|land|lor|setminus|emptyset|varnothing|Rightarrow|Leftrightarrow|rightarrow|leftarrow|to|quad|qquad|sin|cos|tan|log|ln|exp|det)\b"""
     )
 
     private val DisplayBlockRegex = Regex(
@@ -189,62 +191,105 @@ object MathAutoDetector {
     }
 
     fun splitEmbeddedLatexBlocks(text: String): List<TextMathPart> {
-        if (text.isEmpty() || text.length > 40_000 || (!text.contains('\\') && !text.contains("$$"))) {
+        if (text.isEmpty() || text.length > 40_000 || (!text.contains('\\') && !text.contains('$'))) {
             return listOf(TextMathPart(false, 0, text.length, text))
         }
         if (UrlOrPathRegex.containsMatchIn(text)) {
             return listOf(TextMathPart(false, 0, text.length, text))
         }
 
-        val mathRanges = mutableListOf<IntRange>()
+        // Track classified ranges: (range, isExplicitDisplay, isExplicitInline)
+        data class ClassifiedRange(val range: IntRange, val isDisplay: Boolean, val isInline: Boolean)
+        val mathRanges = mutableListOf<ClassifiedRange>()
 
+        // 1. Explicit display math ($$...$$, \[...\], \begin...\end)
         for (m in DisplayBlockRegex.findAll(text)) {
             val inner = stripMathDelimiters(m.value)
-            if (inner.isNotBlank()) mathRanges.add(m.range)
+            if (inner.isNotBlank()) mathRanges.add(ClassifiedRange(m.range, isDisplay = true, isInline = false))
         }
 
+        // 2. Explicit inline math ($...$ and \(...\)) — ALWAYS include delimiters in range so NO stray '$' leaks!
+        val explicitInlineRegex = Regex("""(?<!\$)\$(?!\$)(?!\s)([^$\n]{1,320}?)(?<!\s)\$(?!\$)|\\\(([^)\n]{1,320}?)\\\)""")
+        for (m in explicitInlineRegex.findAll(text)) {
+            if (mathRanges.any { m.range.first <= it.range.last && m.range.last >= it.range.first }) continue
+            val inner = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+            val looksCurrency = m.value.startsWith("$") && inner.matches(Regex("""^\d[\d,.]*(\s|$)"""))
+            if (inner.isNotBlank() && !looksCurrency) {
+                mathRanges.add(ClassifiedRange(m.range, isDisplay = false, isInline = true))
+            }
+        }
+
+        // 3. Unwrapped LaTeX commands outside explicit delimiters (e.g. "E = h\nu", "\langle E \rangle", "u(\nu, T)")
+        val occupied = mathRanges.map { it.range }
         val cmdMatches = StrongLatexCmdRegex.findAll(text).toList()
         var lastScannedEnd = -1
         for (cm in cmdMatches) {
             val rawStart = cm.range.first
             if (rawStart <= lastScannedEnd) continue
-            if (mathRanges.any { rawStart in it }) continue
-            val start = expandStartForMathPrefix(text, rawStart, mathRanges, lastScannedEnd + 1)
-            val endExclusive = scanUnwrappedLatexRun(text, rawStart, mathRanges)
+            if (mathRanges.any { rawStart in it.range }) continue
+            val allBlocked = mathRanges.map { it.range }
+            val start = expandStartForMathPrefix(text, rawStart, allBlocked, lastScannedEnd + 1)
+            val endExclusive = scanUnwrappedLatexRun(text, rawStart, allBlocked)
             val rawRun = text.substring(start, endExclusive).trimEnd()
             val trimmedEnd = start + rawRun.length
-            if (trimmedEnd > start && isValidExtractedLatexRun(rawRun)) {
-                mathRanges.add(start until trimmedEnd)
-                lastScannedEnd = trimmedEnd - 1
+            if (trimmedEnd > start && (isValidExtractedLatexRun(rawRun) || isCompactInlineSymbolRun(rawRun))) {
+                val range = start until trimmedEnd
+                if (mathRanges.none { range.first <= it.range.last && range.last >= it.range.first }) {
+                    val onOwnLine = isStandaloneOnLine(text, range.first, range.last + 1)
+                    mathRanges.add(ClassifiedRange(range, isDisplay = onOwnLine && AiMathNormalizer.isDisplayWorthyMath(rawRun, false), isInline = !onOwnLine))
+                    lastScannedEnd = trimmedEnd - 1
+                } else {
+                    lastScannedEnd = cm.range.last
+                }
             } else {
                 lastScannedEnd = cm.range.last
             }
         }
 
-        if (mathRanges.isEmpty()) {
+        // Prevent unused warning on occupied
+        if (occupied.isEmpty() && mathRanges.isEmpty()) {
             return listOf(TextMathPart(false, 0, text.length, text))
         }
 
-        val sorted = mathRanges.sortedBy { it.first }
-        val merged = mutableListOf<IntRange>()
+        val sorted = mathRanges.sortedBy { it.range.first }
+        val merged = mutableListOf<ClassifiedRange>()
         for (r in sorted) {
-            if (merged.isEmpty() || r.first > merged.last().last + 1) {
+            if (merged.isEmpty() || r.range.first > merged.last().range.last + 1) {
                 merged.add(r)
             } else {
                 val prev = merged.removeAt(merged.lastIndex)
-                merged.add(prev.first..maxOf(prev.last, r.last))
+                merged.add(
+                    ClassifiedRange(
+                        prev.range.first..maxOf(prev.range.last, r.range.last),
+                        isDisplay = prev.isDisplay || r.isDisplay,
+                        isInline = prev.isInline && !r.isDisplay,
+                    )
+                )
             }
         }
 
         val result = mutableListOf<TextMathPart>()
         var cursor = 0
-        for (r in merged) {
+        for (mr in merged) {
+            val r = mr.range
             if (r.first > cursor) {
                 val plain = text.substring(cursor, r.first)
                 if (plain.isNotEmpty()) result.add(TextMathPart(false, cursor, r.first, plain))
             }
-            val cleaned = stripMathDelimiters(text.substring(r.first, r.last + 1)).trim()
-            if (cleaned.isNotEmpty()) result.add(TextMathPart(true, r.first, r.last + 1, cleaned))
+            val rawSlice = text.substring(r.first, r.last + 1)
+            val cleaned = stripMathDelimiters(rawSlice).trim()
+            if (cleaned.isNotEmpty()) {
+                result.add(
+                    TextMathPart(
+                        isMath = true,
+                        startIndex = r.first,
+                        endIndex = r.last + 1,
+                        text = cleaned,
+                        isExplicitDisplay = mr.isDisplay,
+                        isExplicitInline = mr.isInline,
+                    )
+                )
+            }
             cursor = r.last + 1
         }
         if (cursor < text.length) {
@@ -252,6 +297,20 @@ object MathAutoDetector {
             if (tail.isNotEmpty()) result.add(TextMathPart(false, cursor, text.length, tail))
         }
         return result
+    }
+
+    private fun isCompactInlineSymbolRun(raw: String): Boolean {
+        val cleaned = stripMathDelimiters(raw).trim()
+        if (cleaned.length < 2 || cleaned.length > 48) return false
+        return StrongLatexCmdRegex.containsMatchIn(cleaned) && !cleaned.contains('\n')
+    }
+
+    private fun isStandaloneOnLine(text: String, start: Int, endExcl: Int): Boolean {
+        val lineStart = text.lastIndexOf('\n', (start - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val lineEnd = text.indexOf('\n', endExcl).let { if (it < 0) text.length else it }
+        val before = text.substring(lineStart, start).trim()
+        val after = text.substring(endExcl, lineEnd).trim()
+        return before.isEmpty() && after.isEmpty()
     }
 
     private fun expandStartForMathPrefix(
@@ -273,7 +332,7 @@ object MathAutoDetector {
         while (i >= windowStart) {
             if (blockedRanges.any { i in it }) break
             val ch = text[i]
-            if (ch == '\n' || ch == '\r' || ch in '\u0980'..'\u09FF') break
+            if (ch == '\n' || ch == '\r' || ch == '$' || ch in '\u0980'..'\u09FF') break
             if (ch.isLetterOrDigit() || ch in "_^'()") {
                 sawIdent = sawIdent || ch.isLetterOrDigit()
                 best = i
@@ -305,6 +364,7 @@ object MathAutoDetector {
         while (i < text.length) {
             if (blockedRanges.any { i in it }) break
             val ch = text[i]
+            if (ch == '$' && braceDepth == 0) break
             if (ch in '\u0980'..'\u09FF' && braceDepth == 0) break
 
             if (ch == '\\') {

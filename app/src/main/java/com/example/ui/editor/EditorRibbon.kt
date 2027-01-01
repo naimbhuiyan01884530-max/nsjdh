@@ -219,6 +219,7 @@ fun WordRibbonContainer(
     onExportInkPng: () -> Unit = {},
     onOpenInkColorPalette: () -> Unit = {},
     onRepairAiMath: () -> Unit = {},
+    onAddBlankPage: () -> Unit = {},
 ) {
     val activeStyle = state.activeStyle
     val activeP = state.activeParagraph
@@ -383,6 +384,7 @@ fun WordRibbonContainer(
                                 onOpenSymbols = onOpenSymbols,
                                 onOpenComments = onOpenComments,
                                 onOpenInsertStudio = onOpenInsertStudio,
+                                onAddBlankPage = onAddBlankPage,
                             )
                             RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers, onExportInkPng, onOpenInkColorPalette)
                             RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout, onOpenThemes, onOpenWatermark, onOpenEnvelopes, onOpenMailMerge)
@@ -598,12 +600,25 @@ private fun InsertRibbonContent(
     onOpenSymbols: () -> Unit,
     onOpenComments: () -> Unit,
     onOpenInsertStudio: () -> Unit = {},
+    onAddBlankPage: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            RibbonActionTile(Icons.Outlined.GridOn, "Insert Studio", Modifier.weight(1.6f), onOpenInsertStudio)
+            RibbonActionTile(Icons.Outlined.Article, "Blank Page", Modifier.weight(1f), onAddBlankPage)
             RibbonActionTile(Icons.Outlined.InsertPageBreak, s.pageBreak, Modifier.weight(1f), viewModel::insertPageBreak)
+            RibbonActionTile(Icons.Outlined.Title, "Type Any", Modifier.weight(1f), viewModel::toggleFreeTextMode)
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RibbonActionTile(Icons.Outlined.GridOn, "Insert Studio", Modifier.weight(1f), onOpenInsertStudio)
+            RibbonActionTile(Icons.Outlined.NoteAlt, "Text Box", Modifier.weight(1f)) {
+                viewModel.addOverlay(
+                    kind = com.example.data.model.OverlayKind.TEXT_BOX,
+                    text = "",
+                    strokeArgb = 0xFF2B579A.toInt(),
+                    fillArgb = 0xFFFFFFFF.toInt(),
+                )
+            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.TableChart, s.table, Modifier.weight(1f), onOpenTablePicker)

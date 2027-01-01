@@ -1036,15 +1036,15 @@ fun renderEquationToPngFile(
     transparentBackground: Boolean = true,
     variant: EquationVariant = EquationVariant.TEXTBOOK_LATEX,
 ): File? = runCatching {
-    val maxW = 1400f
-    val fontPx = (52f * scale.coerceIn(0.6f, 2.0f))
+    val maxW = 1200f
+    val fontPx = (44f * scale.coerceIn(0.6f, 2.0f))
     val effInk = resolveEquationInkColor(boxStyle, variant, if (boxStyle == EquationBoxStyle.DARK_NOTE || boxStyle == EquationBoxStyle.SEPIA_BOOK) null else inkColor)
     val (eqW, eqH) = measureMathEquationSizePx(context, formula, maxW, fontPx, effInk, autoWrap = true, variant = variant)
     val labelH = if (label.isNotBlank()) fontPx * 0.85f else 0f
-    val padX = if (boxStyle == EquationBoxStyle.NONE) 28f else 48f
-    val padY = if (boxStyle == EquationBoxStyle.NONE) 24f else 42f
-    val w = ceil(eqW + padX * 2f).toInt().coerceIn(120, 2200)
-    val h = ceil(eqH + labelH + padY * 2f).toInt().coerceIn(80, 2200)
+    val padX = if (boxStyle == EquationBoxStyle.NONE) 24f else 42f
+    val padY = if (boxStyle == EquationBoxStyle.NONE) 20f else 36f
+    val w = ceil(eqW + padX * 2f).toInt().coerceIn(120, 1800)
+    val h = ceil(eqH + labelH + padY * 2f).toInt().coerceIn(80, 1800)
 
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)

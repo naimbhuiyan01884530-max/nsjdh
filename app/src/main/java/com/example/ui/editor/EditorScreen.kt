@@ -62,12 +62,14 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Preview
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -980,6 +982,21 @@ fun EditorScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                                    modifier = Modifier.clickable {
+                                                        viewModel.addBlankPageAfter(pIdx, pageSlices)
+                                                    }.testTag("page_header_add_page_$pIdx"),
+                                                ) {
+                                                    Text(
+                                                        text = "+ Page",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    )
+                                                }
                                                 if (!state.singlePageMode && totalPagesCount > 1) {
                                                     Surface(
                                                         shape = RoundedCornerShape(12.dp),
@@ -992,6 +1009,7 @@ fun EditorScreen(
                                                         Text(
                                                             text = "Edit Page",
                                                             style = MaterialTheme.typography.labelSmall,
+                                                            maxLines = 1,
                                                             color = MaterialTheme.colorScheme.primary,
                                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                                         )
@@ -1102,6 +1120,7 @@ fun EditorScreen(
                                                             modifier = Modifier
                                                                 .weight(1f)
                                                                 .fillMaxWidth()
+                                                                .padding(bottom = PageLayoutSpec.CONTENT_BOTTOM_GUARD_PT.dp)
                                                                 .clipToBounds(),
                                                         ) {
                                                             slice.fragments.forEach { frag ->
@@ -1257,22 +1276,18 @@ fun EditorScreen(
                                                                         PageNumberFormat.PAGE_OF_N -> "$pNum / $totalPagesCount"
                                                                         PageNumberFormat.ROMAN -> romanPageLabel(pNum)
                                                                     }
-                                                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                                                        HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
-                                                                        Spacer(Modifier.height(3.dp))
-                                                                        Box(modifier = Modifier.fillMaxWidth()) {
-                                                                            if (pFtrText.isNotBlank()) {
-                                                                                val ftrAlign = if (pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) Alignment.CenterEnd else Alignment.CenterStart
-                                                                                Text(pFtrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(ftrAlign))
+                                                                    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                                                                        if (pFtrText.isNotBlank()) {
+                                                                            val ftrAlign = if (pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) Alignment.CenterEnd else Alignment.CenterStart
+                                                                            Text(pFtrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(ftrAlign))
+                                                                        }
+                                                                        if (pSetup.showPageNumbers) {
+                                                                            val pgAlign = when (pSetup.pageNumberAlign) {
+                                                                                com.example.data.model.PageNumberAlign.LEFT -> Alignment.CenterStart
+                                                                                com.example.data.model.PageNumberAlign.CENTER -> Alignment.Center
+                                                                                com.example.data.model.PageNumberAlign.RIGHT -> Alignment.CenterEnd
                                                                             }
-                                                                            if (pSetup.showPageNumbers) {
-                                                                                val pgAlign = when (pSetup.pageNumberAlign) {
-                                                                                    com.example.data.model.PageNumberAlign.LEFT -> Alignment.CenterStart
-                                                                                    com.example.data.model.PageNumberAlign.CENTER -> Alignment.Center
-                                                                                    com.example.data.model.PageNumberAlign.RIGHT -> Alignment.CenterEnd
-                                                                                }
-                                                                                Text(pgLabel, fontSize = 9.5.sp, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(pgAlign))
-                                                                            }
+                                                                            Text(pgLabel, fontSize = 9.5.sp, maxLines = 1, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(pgAlign))
                                                                         }
                                                                     }
                                                                 }
@@ -1303,6 +1318,8 @@ fun EditorScreen(
                                                             viewModel.selectOverlay(id)
                                                         },
                                                         onUpdateOverlay = viewModel::updateOverlay,
+                                                        freeTextMode = state.freeTextMode,
+                                                        onPlaceFreeTextAt = { xf, yf -> viewModel.addFreeTextBoxAt(pIdx, xf, yf) },
                                                         modifier = Modifier.matchParentSize(),
                                                     )
                                                 }
@@ -1522,13 +1539,15 @@ fun EditorScreen(
                         onCopyUnicode = { clip.setText(androidx.compose.ui.text.AnnotatedString(latexToUnicodePlain(selectedInlineEquation.formula))) },
                         onExportPng = {
                             viewModel.exportEquationPng(selectedInlineEquation) { file ->
-                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                    type = "image/png"
-                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                runCatching {
+                                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(android.content.Intent.createChooser(intent, "Share Equation PNG"))
                                 }
-                                context.startActivity(android.content.Intent.createChooser(intent, "Share Equation PNG"))
                             }
                         },
                         onDelete = { viewModel.deleteBlock(selectedInlineEquation.id) },
@@ -1579,7 +1598,9 @@ fun EditorScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 4.dp),
                         ) {
                             IconButton(onClick = viewModel::undo, enabled = state.canUndo) {
                                 Icon(Icons.AutoMirrored.Outlined.Undo, s.undo, modifier = Modifier.size(18.dp))
@@ -1597,6 +1618,8 @@ fun EditorScreen(
                                 text = "$curPage/$totalPages",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (showThumbnailStrip || state.singlePageMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
@@ -1609,6 +1632,23 @@ fun EditorScreen(
                                 enabled = curPage < totalPages,
                             ) {
                                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next page", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = { viewModel.addBlankPageAfter(clampedActivePageIdx, pageSlices) },
+                                modifier = Modifier.testTag("floating_add_page_btn"),
+                            ) {
+                                Icon(Icons.Outlined.NoteAdd, "Add Blank Page", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = viewModel::toggleFreeTextMode,
+                                modifier = Modifier.testTag("floating_free_text_btn"),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Title,
+                                    "Type anywhere",
+                                    tint = if (state.freeTextMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                             if (isPdfMode || state.viewMode == EditorViewMode.PRINT) {
                                 IconButton(
@@ -1627,12 +1667,19 @@ fun EditorScreen(
                                 Text(
                                     text = "∑",
                                     fontSize = 14.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     fontWeight = if (state.equationModeEnabled) FontWeight.Bold else FontWeight.Medium,
                                     color = if (state.equationModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             TextButton(onClick = { viewModel.setZoom(if (state.zoomPercent != 1f) 1f else 1.25f) }) {
-                                Text("${(state.zoomPercent * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = "${(state.zoomPercent * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
@@ -1688,6 +1735,7 @@ fun EditorScreen(
                         onExportInkPng = { inkPngExportLauncher.launch("${state.document.title.ifBlank { "drawing" }}_ink_p${state.activePdfPageIndex + 1}.png") },
                         onOpenInkColorPalette = { paletteDialogMode = "PEN" },
                         onRepairAiMath = viewModel::repairAiMathInDocument,
+                        onAddBlankPage = { viewModel.addBlankPageAfter(clampedActivePageIdx, pageSlices) },
                     )
                 } else {
                     Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {

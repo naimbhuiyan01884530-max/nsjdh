@@ -118,6 +118,7 @@ data class EditorUiState(
     val activeInkOpacity: Float = 1f,
     val selectedOverlayId: String? = null,
     val activePdfPageIndex: Int = 0,
+    val freeTextMode: Boolean = false,
     val recentFonts: List<String> = listOf("Inter", "Noto Sans Bengali", "Hind Siliguri", "Lora"),
     // Find & Replace Pro
     val findBarVisible: Boolean = false,
@@ -896,7 +897,63 @@ class EditorViewModel(
 
     // Dual-layer: Direct Ink Mode
     fun setToolMode(mode: EditorToolMode) {
-        _uiState.update { it.copy(toolMode = mode, selectedOverlayId = if (mode == EditorToolMode.INK) null else it.selectedOverlayId) }
+        _uiState.update { it.copy(toolMode = mode, freeTextMode = if (mode == EditorToolMode.INK) false else it.freeTextMode, selectedOverlayId = if (mode == EditorToolMode.INK) null else it.selectedOverlayId) }
+    }
+
+    fun toggleFreeTextMode() {
+        _uiState.update { st ->
+            val next = !st.freeTextMode
+            st.copy(
+                freeTextMode = next,
+                toolMode = if (next) EditorToolMode.TEXT else st.toolMode,
+                statusMessage = if (next) "Tap anywhere on a page to type" else null,
+            )
+        }
+    }
+
+    /**
+     * MS Word-style Click-Anywhere-to-Type: drops a borderless transparent editable
+     * Text Box right at the exact tapped coordinate (xFrac, yFrac) on the page.
+     */
+    fun addFreeTextBoxAt(pageIndex: Int, xFrac: Float, yFrac: Float) {
+        val doc = _uiState.value.document
+        val maxZ = doc.overlays.maxOfOrNull { it.zIndex } ?: 0
+        val wFrac = 0.38f
+        val hFrac = 0.085f
+        val safeX = xFrac.coerceIn(0.03f, (1f - wFrac - 0.02f).coerceAtLeast(0.05f))
+        val safeY = yFrac.coerceIn(0.03f, (1f - hFrac - 0.06f).coerceAtLeast(0.05f))
+        val isDarkPaper = doc.pageSetup.effectiveForPage(pageIndex).pageColorArgb?.let {
+            (0.299 * android.graphics.Color.red(it) + 0.587 * android.graphics.Color.green(it) + 0.114 * android.graphics.Color.blue(it)) < 128
+        } ?: false
+        val ink = if (isDarkPaper) 0xFFF1F5F9.toInt() else 0xFF1F242D.toInt()
+        val item = PageOverlayItem(
+            pageIndex = pageIndex,
+            kind = OverlayKind.TEXT_BOX,
+            xFrac = safeX,
+            yFrac = safeY,
+            wFrac = wFrac,
+            hFrac = hFrac,
+            text = "",
+            strokeArgb = 0x00000000,
+            fillArgb = 0x00000000,
+            textColorArgb = ink,
+            strokeWidthDp = 0f,
+            zIndex = maxZ + 1,
+            aspectLocked = false,
+        )
+        updateDocument(forceUndo = true) { it.copy(overlays = it.overlays + item) }
+        lastOverlaySelectedAtMs = System.currentTimeMillis()
+        _uiState.update {
+            it.copy(
+                selectedOverlayId = item.id,
+                activePdfPageIndex = pageIndex,
+                freeTextMode = false,
+                ribbonExpanded = false,
+                focusBlockId = null,
+                focusSliceTarget = null,
+                statusMessage = "Type anywhere — drag to move",
+            )
+        }
     }
     fun setActiveInkTool(tool: InkTool) {
         val defaultWidth = when (tool) {
@@ -1738,10 +1795,11 @@ class EditorViewModel(
                 inlineBuf.append(part.text)
             } else {
                 val rawPart = part.text
-                val wasExplicit = rawPart.trim().startsWith("$$") || rawPart.trim().startsWith("\\[") || rawPart.contains("\\begin{")
+                val wasExplicitDisplay = part.isExplicitDisplay || rawPart.contains("\\begin{")
+                val keepInline = part.isExplicitInline && !wasExplicitDisplay
                 val (lead, cleanF, trail) = com.example.data.util.AiMathNormalizer.trimProseFromFormula(rawPart)
                 val targetF = cleanF.ifBlank { rawPart.trim() }
-                if (com.example.data.util.AiMathNormalizer.isDisplayWorthyMath(targetF, wasExplicit)) {
+                if (!keepInline && com.example.data.util.AiMathNormalizer.isDisplayWorthyMath(targetF, wasExplicitDisplay)) {
                     if (lead.isNotBlank()) inlineBuf.append(lead)
                     flushParagraphBuf()
                     eqCount++
@@ -1758,7 +1816,7 @@ class EditorViewModel(
                     )
                     if (trail.isNotBlank()) inlineBuf.append(trail)
                 } else {
-                    // Keep short/inline math flowing cleanly inside the sentence!
+                    // Keep short/inline math flowing cleanly inside the sentence (ZERO stray '$'!)
                     inlineBuf.append(lead).append('$').append(targetF).append('$').append(trail)
                     inlineCount++
                 }
@@ -2052,6 +2110,7 @@ class EditorViewModel(
                 align = block.align,
                 scale = block.scale,
                 transparentBackground = true,
+                variant = block.variant,
             )
             withContext(Dispatchers.Main) {
                 if (file != null) onReady(file)
