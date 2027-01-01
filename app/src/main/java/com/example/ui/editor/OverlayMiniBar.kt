@@ -343,6 +343,17 @@ fun OverlayActionMiniBar(
                         onClick = { onUpdate(item.copy(tightFit = !item.tightFit)) },
                         label = { Text("Tight Fit", fontSize = 11.sp) },
                     )
+                    com.example.data.model.EquationVariant.entries.forEach { v ->
+                        FilterChip(
+                            selected = item.equationVariant == v,
+                            onClick = {
+                                val nextFill = if (v.isDarkDefault && (item.fillArgb ushr 24) == 0) 0xFF101319.toInt() else item.fillArgb
+                                val nextInk = if (v.isDarkDefault) 0xFFF3F6FB.toInt() else item.textColorArgb
+                                onUpdate(item.copy(equationVariant = v, fillArgb = nextFill, textColorArgb = nextInk))
+                            },
+                            label = { Text(v.label, fontSize = 10.5.sp, maxLines = 1) },
+                        )
+                    }
                 }
                 if (item.kind != OverlayKind.IMAGE && item.kind != OverlayKind.SIGNATURE && item.kind != OverlayKind.WORDART) {
                     StrokeDashStyle.entries.forEach { ds ->
@@ -851,6 +862,7 @@ fun EquationActionPanel(
     isPinnedFormula: Boolean = false,
     onTogglePinFormula: (() -> Unit)? = null,
     onOpenInkPalette: (() -> Unit)? = null,
+    onApplyStyleToAll: ((com.example.data.model.EquationVariant, EquationBoxStyle) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalUiStrings.current
@@ -968,7 +980,33 @@ fun EquationActionPanel(
                 TextButton(onClick = onCopyUnicode) { Text("Unicode", fontSize = 11.5.sp) }
             }
 
-            // Box style chips (Clean = default borderless!) + Tight Zero-Pad
+            // 6 Premium Textbook Typography Variants + Apply-All
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                com.example.data.model.EquationVariant.entries.forEach { v ->
+                    FilterChip(
+                        selected = block.variant == v,
+                        onClick = {
+                            val nextBox = if (v == com.example.data.model.EquationVariant.DARK_NOTE) EquationBoxStyle.DARK_NOTE else block.boxStyle
+                            val nextInk = if (nextBox == EquationBoxStyle.DARK_NOTE || v.isDarkDefault) null else block.inkColorArgb
+                            onUpdate(block.copy(variant = v, boxStyle = nextBox, inkColorArgb = nextInk))
+                        },
+                        label = { Text(v.label, fontSize = 10.5.sp, maxLines = 1) },
+                    )
+                }
+                if (onApplyStyleToAll != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { onApplyStyleToAll(block.variant, block.boxStyle) },
+                        label = { Text("Apply All", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                    )
+                }
+            }
+
+            // Box style chips (Clean = default borderless!, Dark, Sepia, etc.) + Tight Zero-Pad
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -982,7 +1020,10 @@ fun EquationActionPanel(
                 EquationBoxStyle.entries.forEach { st ->
                     FilterChip(
                         selected = block.boxStyle == st,
-                        onClick = { onUpdate(block.copy(boxStyle = st)) },
+                        onClick = {
+                            val nextInk = if (st == EquationBoxStyle.DARK_NOTE || st == EquationBoxStyle.SEPIA_BOOK) null else block.inkColorArgb
+                            onUpdate(block.copy(boxStyle = st, inkColorArgb = nextInk))
+                        },
                         label = { Text(st.label, fontSize = 11.sp, maxLines = 1) },
                     )
                 }

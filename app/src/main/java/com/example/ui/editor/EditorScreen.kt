@@ -1536,6 +1536,7 @@ fun EditorScreen(
                         isPinnedFormula = state.pinnedFormulas.contains(selectedInlineEquation.formula.trim()),
                         onTogglePinFormula = { viewModel.togglePinFormula(selectedInlineEquation.formula) },
                         onOpenInkPalette = { paletteDialogMode = "EQ_INK" },
+                        onApplyStyleToAll = viewModel::applyEquationStyleToAll,
                         modifier = Modifier.testTag("equation_action_panel"),
                     )
                 } else if (selectedInlineTable != null && state.viewMode != EditorViewMode.READING) {
@@ -1686,6 +1687,7 @@ fun EditorScreen(
                         onOpenBackups = { viewModel.loadBackupSnapshots(); showBackups = true },
                         onExportInkPng = { inkPngExportLauncher.launch("${state.document.title.ifBlank { "drawing" }}_ink_p${state.activePdfPageIndex + 1}.png") },
                         onOpenInkColorPalette = { paletteDialogMode = "PEN" },
+                        onRepairAiMath = viewModel::repairAiMathInDocument,
                     )
                 } else {
                     Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
@@ -1796,13 +1798,27 @@ fun EditorScreen(
                 val fill = when (eq.boxStyle) {
                     com.example.data.model.EquationBoxStyle.SOFT_CARD -> 0x102B579A
                     com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT -> 0x1C2B579A
+                    com.example.data.model.EquationBoxStyle.DARK_NOTE -> 0xFF101319.toInt()
+                    com.example.data.model.EquationBoxStyle.SEPIA_BOOK -> 0xFFF8F1E1.toInt()
                     else -> 0x00000000
                 }
                 val sw = when (eq.boxStyle) {
-                    com.example.data.model.EquationBoxStyle.THIN_BORDER, com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT -> 1f
+                    com.example.data.model.EquationBoxStyle.THIN_BORDER,
+                    com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT,
+                    com.example.data.model.EquationBoxStyle.DARK_NOTE,
+                    com.example.data.model.EquationBoxStyle.SEPIA_BOOK -> 1f
                     else -> 0f
                 }
-                viewModel.updateOverlay(ov.copy(text = eq.formula, textColorArgb = eq.inkColorArgb ?: ov.textColorArgb, fillArgb = fill, strokeWidthDp = sw))
+                val nextInk = com.example.ui.editor.resolveEquationInkColor(eq.boxStyle, eq.variant, eq.inkColorArgb ?: ov.textColorArgb)
+                viewModel.updateOverlay(
+                    ov.copy(
+                        text = eq.formula,
+                        textColorArgb = nextInk,
+                        fillArgb = fill,
+                        strokeWidthDp = sw,
+                        equationVariant = eq.variant,
+                    )
+                )
             },
         )
     }

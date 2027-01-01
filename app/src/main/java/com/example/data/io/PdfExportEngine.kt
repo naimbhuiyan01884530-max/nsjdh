@@ -343,13 +343,73 @@ object PdfExportEngine {
                 else -> 0f
             }
 
-            val layout = com.example.ui.editor.ParagraphLayoutHelper.buildStaticLayout(
-                context = context,
-                block = block,
-                drawW = drawW,
-                defaultInk = pInk,
-                mutedInk = pMuted,
-            )
+            val layout = if (com.example.data.util.MathAutoDetector.hasInlineMath(block.text) && startChar == null) {
+                val baseLayout = com.example.ui.editor.ParagraphLayoutHelper.buildStaticLayout(
+                    context = context,
+                    block = block,
+                    drawW = drawW,
+                    defaultInk = pInk,
+                    mutedInk = pMuted,
+                )
+                val segs = com.example.data.util.MathAutoDetector.splitInlineMathSegments(block.text)
+                val ssb = android.text.SpannableStringBuilder()
+                val inlineFontPx = baseSize.coerceIn(9f, 24f)
+                segs.forEach { seg ->
+                    when (seg) {
+                        is com.example.data.util.InlineMathSegment.Plain -> ssb.append(seg.text)
+                        is com.example.data.util.InlineMathSegment.MathExpr -> {
+                            val bmpTriple = com.example.ui.editor.renderInlineMathBitmap(
+                                context = context,
+                                latex = seg.latex,
+                                fontPx = inlineFontPx * 1.04f,
+                                inkColor = pInk,
+                                variant = doc.defaultEquationVariant,
+                            )
+                            val startIdx = ssb.length
+                            ssb.append("□")
+                            if (bmpTriple != null) {
+                                val (bmp, asc, desc) = bmpTriple
+                                val span = object : android.text.style.ReplacementSpan() {
+                                    override fun getSize(
+                                        paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?,
+                                    ): Int {
+                                        if (fm != null) {
+                                            val ai = (-asc).toInt()
+                                            val di = desc.toInt()
+                                            if (ai < fm.ascent) fm.ascent = ai
+                                            if (di > fm.descent) fm.descent = di
+                                            if (ai < fm.top) fm.top = ai
+                                            if (di > fm.bottom) fm.bottom = di
+                                        }
+                                        return bmp.width
+                                    }
+                                    override fun draw(
+                                        canvas: Canvas, text: CharSequence, start: Int, end: Int,
+                                        x: Float, top: Int, y: Int, bottom: Int, paint: Paint,
+                                    ) {
+                                        canvas.drawBitmap(bmp, x, y - asc, null)
+                                    }
+                                }
+                                ssb.setSpan(span, startIdx, startIdx + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            } else {
+                                ssb.replace(startIdx, startIdx + 1, seg.latex)
+                            }
+                        }
+                    }
+                }
+                StaticLayout.Builder.obtain(ssb, 0, ssb.length, baseLayout.paint, drawW.toInt().coerceAtLeast(32))
+                    .setAlignment(baseLayout.alignment)
+                    .setLineSpacing(0f, 1.18f)
+                    .build()
+            } else {
+                com.example.ui.editor.ParagraphLayoutHelper.buildStaticLayout(
+                    context = context,
+                    block = block,
+                    drawW = drawW,
+                    defaultInk = pInk,
+                    mutedInk = pMuted,
+                )
+            }
             val lineCount = layout.lineCount.coerceAtLeast(1)
 
             // Resolve visual line indices [firstLine, lastLineExclusive)
@@ -638,11 +698,11 @@ object PdfExportEngine {
                 }
 
                 is DocBlock.Equation -> {
-                    val eqInk = block.inkColorArgb ?: defaultInk
+                    val eqInk = com.example.ui.editor.resolveEquationInkColor(block.boxStyle, block.variant, block.inkColorArgb)
                     val eqFontPt = PageLayoutSpec.equationBaseFontPt(block)
                     val hasBox = block.boxStyle != com.example.data.model.EquationBoxStyle.NONE
-                    val padX = when { block.tightPadding -> 2f; hasBox -> 12f; else -> 2f }
-                    val padY = when { block.tightPadding -> 1f; hasBox -> if (block.isCompact) 7f else 11f; else -> if (block.isCompact) 3f else 6f }
+                    val padX = when { block.tightPadding -> 2f; hasBox -> 14f; else -> 2f }
+                    val padY = when { block.tightPadding -> 1f; hasBox -> if (block.isCompact) 8f else 12f; else -> if (block.isCompact) 3f else 6f }
                     val captionH = if (block.label.isNotBlank()) 18f else 0f
                     val innerMaxW = (currentFullContentW - padX * 2f).coerceAtLeast(80f)
                     val (eqW, eqContentH) = com.example.ui.editor.measureMathEquationSizePx(
@@ -652,9 +712,10 @@ object PdfExportEngine {
                         baseFontPx = eqFontPt,
                         inkColor = eqInk,
                         autoWrap = block.autoWrap,
+                        variant = block.variant,
                     )
                     val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = mutedInk
+                        color = if (block.boxStyle == com.example.data.model.EquationBoxStyle.DARK_NOTE) Color.parseColor("#B4C0D2") else mutedInk
                         textSize = (eqFontPt * 0.72f).coerceIn(8.5f, 13f)
                         typeface = com.example.ui.theme.resolveBengaliTypeface(context, "Noto Serif Bengali", bold = false, italic = false)
                     }
@@ -701,6 +762,7 @@ object PdfExportEngine {
                         baseFontPx = eqFontPt,
                         align = block.align,
                         autoWrap = block.autoWrap,
+                        variant = block.variant,
                     )
                     y += eh + if (block.isCompact) 4f else 8f
                 }

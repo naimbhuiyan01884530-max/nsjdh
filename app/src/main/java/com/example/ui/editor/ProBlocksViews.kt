@@ -320,7 +320,8 @@ fun EquationBlockItem(
     onTransform: (offsetXDp: Float, offsetYDp: Float, scale: Float) -> Unit = { _, _, _ -> },
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    val effectiveInk = block.inkColorArgb?.let { Color(it) } ?: inkColor
+    val effectiveInk = Color(resolveEquationInkColor(block.boxStyle, block.variant, block.inkColorArgb))
+    val effectiveMuted = if (block.boxStyle == EquationBoxStyle.DARK_NOTE || block.variant.isDarkDefault) Color(0xFFB4C0D2) else mutedInkColor
     val safeScale = block.scale.coerceIn(0.35f, 3.5f)
     val baseSp = (if (block.isCompact) 14.5f else 17.5f) * safeScale
     val borderW = block.borderWidthDp.coerceIn(0.3f, 8f).dp
@@ -344,7 +345,20 @@ fun EquationBlockItem(
     ) {
         val innerMaxW = (maxWidth.value - if (hasBox && !block.tightPadding) 24f else 4f).coerceAtLeast(80f)
         val boxMod = when (block.boxStyle) {
-            EquationBoxStyle.NONE -> Modifier
+            EquationBoxStyle.NONE -> if (block.variant.isDarkDefault) {
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF101319))
+                    .border(0.9.dp, Color(0xFF2B3240), RoundedCornerShape(10.dp))
+            } else Modifier
+            EquationBoxStyle.DARK_NOTE -> Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF101319))
+                .border(1.dp, Color(0xFF2B3240), RoundedCornerShape(10.dp))
+            EquationBoxStyle.SEPIA_BOOK -> Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFFF8F1E1))
+                .border(1.dp, Color(0xFFD9C7A8), RoundedCornerShape(8.dp))
             EquationBoxStyle.SOFT_CARD -> Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(primary.copy(alpha = 0.06f))
@@ -414,7 +428,7 @@ fun EquationBlockItem(
                                 Text(
                                     text = block.label,
                                     fontSize = (12.5f * safeScale.coerceIn(0.6f, 1.5f)).sp,
-                                    color = mutedInkColor,
+                                    color = effectiveMuted,
                                     modifier = Modifier.padding(bottom = 2.dp),
                                 )
                             }
@@ -426,6 +440,7 @@ fun EquationBlockItem(
                                 autoWrap = block.autoWrap,
                                 maxWidthDp = innerMaxW,
                                 wrapContentWidth = true,
+                                variant = block.variant,
                             )
                         }
                     }

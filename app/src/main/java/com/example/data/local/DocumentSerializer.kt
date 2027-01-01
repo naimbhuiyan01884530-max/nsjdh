@@ -14,6 +14,7 @@ import com.example.data.model.DocComment
 import com.example.data.model.DocumentMetadata
 import com.example.data.model.EquationAlign
 import com.example.data.model.EquationBoxStyle
+import com.example.data.model.EquationVariant
 import com.example.data.model.FootnoteItem
 import com.example.data.model.ImageFilterMode
 import com.example.data.model.ImageFrameStyle
@@ -108,6 +109,7 @@ object DocumentSerializer {
         if (doc.pinHash != null) root.put("pinHash", doc.pinHash)
         if (doc.sourcePdfFile != null) root.put("sourcePdfFile", doc.sourcePdfFile)
         if (doc.scratchpadNotes.isNotEmpty()) root.put("notes", doc.scratchpadNotes)
+        if (doc.defaultEquationVariant != EquationVariant.TEXTBOOK_LATEX) root.put("dev", doc.defaultEquationVariant.name)
         val meta = doc.metadata
         if (meta.author.isNotBlank() || meta.subject.isNotBlank() || meta.keywords.isNotBlank() || meta.category.isNotBlank() || meta.company.isNotBlank()) {
             root.put("meta", JSONObject().apply {
@@ -217,6 +219,7 @@ object DocumentSerializer {
                     if (o.arrowStyle != ArrowHeadStyle.SINGLE) put("as", o.arrowStyle.name)
                     if (o.maskShape != OverlayMaskShape.NONE) put("ms", o.maskShape.name)
                     if (o.tightFit) put("tf", true)
+                    if (o.equationVariant != EquationVariant.TEXTBOOK_LATEX) put("ev", o.equationVariant.name)
                 })
             }
         })
@@ -357,6 +360,7 @@ object DocumentSerializer {
             if (block.tightPadding) put("tp", true)
             if (block.offsetXDp != 0f) put("ox", block.offsetXDp.toDouble())
             if (block.offsetYDp != 0f) put("oy", block.offsetYDp.toDouble())
+            if (block.variant != EquationVariant.TEXTBOOK_LATEX) put("ev", block.variant.name)
         }
         is DocBlock.CodeBlockQr -> JSONObject().apply {
             put("type", "qr"); put("id", block.id); put("p", block.payload)
@@ -530,6 +534,7 @@ object DocumentSerializer {
                         arrowStyle = enumOrDefault(o.optString("as"), ArrowHeadStyle.SINGLE),
                         maskShape = enumOrDefault(o.optString("ms"), OverlayMaskShape.NONE),
                         tightFit = o.optBoolean("tf", false),
+                        equationVariant = enumOrDefault(o.optString("ev"), EquationVariant.TEXTBOOK_LATEX),
                     )
                 )
             }
@@ -586,6 +591,7 @@ object DocumentSerializer {
                 )
             } ?: DocumentMetadata(),
             scratchpadNotes = root.optString("notes", ""),
+            defaultEquationVariant = enumOrDefault(root.optString("dev"), EquationVariant.TEXTBOOK_LATEX),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
         )
@@ -747,6 +753,7 @@ object DocumentSerializer {
             tightPadding = obj.optBoolean("tp", false),
             offsetXDp = obj.optDouble("ox", 0.0).toFloat().coerceIn(-300f, 300f),
             offsetYDp = obj.optDouble("oy", 0.0).toFloat().coerceIn(-300f, 300f),
+            variant = enumOrDefault(obj.optString("ev"), EquationVariant.TEXTBOOK_LATEX),
         )
         "qr" -> DocBlock.CodeBlockQr(
             obj.optString("id", UUID.randomUUID().toString()),

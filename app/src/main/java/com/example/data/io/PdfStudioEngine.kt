@@ -586,11 +586,12 @@ object PdfStudioEngine {
                         baseFontPx = refFont,
                         inkColor = o.textColorArgb,
                         autoWrap = false,
+                        variant = o.equationVariant,
                     )
                     val scaleFit = minOf(innerW / natW.coerceAtLeast(1f), innerH / natH.coerceAtLeast(1f))
                     val fontPt = (refFont * scaleFit).coerceIn(4f, 128f)
                     val (scaledW, scaledH) = com.example.ui.editor.measureMathEquationSizePx(
-                        context, formula, innerW + 40f, fontPt, o.textColorArgb, autoWrap = false,
+                        context, formula, innerW + 40f, fontPt, o.textColorArgb, autoWrap = false, variant = o.equationVariant,
                     )
                     com.example.ui.editor.drawMathEquationOnCanvas(
                         context = context,
@@ -603,6 +604,7 @@ object PdfStudioEngine {
                         baseFontPx = fontPt,
                         align = com.example.data.model.EquationAlign.CENTER,
                         autoWrap = false,
+                        variant = o.equationVariant,
                     )
                 }
                 OverlayKind.STICKER -> {

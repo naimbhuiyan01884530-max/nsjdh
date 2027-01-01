@@ -247,8 +247,26 @@ enum class ImageFrameStyle(val label: String) {
     NEWSPAPER("Border"),
 }
 
+enum class EquationVariant(
+    val label: String,
+    val labelBn: String,
+    val fontKey: String,
+    val sizeScale: Float = 1.0f,
+    val strokeMult: Float = 1.0f,
+    val isDarkDefault: Boolean = false,
+) {
+    TEXTBOOK_LATEX("Textbook", "বইয়ের লাটেক্স", "STIX Two Text", 1.0f, 1.0f, false),
+    MODERN_MATH("Modern Math", "আধুনিক ম্যাথ", "Crimson Pro", 1.05f, 1.12f, false),
+    EDITORIAL_BOOK("Editorial", "এডিটোরিয়াল", "Libre Baskerville", 0.94f, 1.06f, false),
+    LECTURE_BOLD("Lecture Bold", "লেকচার বোল্ড", "Merriweather", 0.93f, 1.24f, false),
+    CLEAN_SANS("Clean Sans", "ক্লিন স্যান্স", "Plus Jakarta Sans", 0.95f, 1.08f, false),
+    DARK_NOTE("Dark Note", "ডার্ক নোট", "STIX Two Text", 1.03f, 1.12f, true),
+}
+
 enum class EquationBoxStyle(val label: String) {
     NONE("Clean"),
+    DARK_NOTE("Dark"),
+    SEPIA_BOOK("Sepia"),
     SOFT_CARD("Soft"),
     THIN_BORDER("Border"),
     HIGHLIGHT_TINT("Tint"),
@@ -397,6 +415,7 @@ data class PageOverlayItem(
     val arrowStyle: ArrowHeadStyle = ArrowHeadStyle.SINGLE,
     val maskShape: OverlayMaskShape = OverlayMaskShape.NONE,
     val tightFit: Boolean = false,
+    val equationVariant: EquationVariant = EquationVariant.TEXTBOOK_LATEX,
 )
 
 data class PdfPageTransform(
@@ -526,6 +545,7 @@ sealed class DocBlock {
         val tightPadding: Boolean = false,
         val offsetXDp: Float = 0f,
         val offsetYDp: Float = 0f,
+        val variant: EquationVariant = EquationVariant.TEXTBOOK_LATEX,
     ) : DocBlock()
 
     data class CodeBlockQr(
@@ -734,6 +754,7 @@ data class WordDocument(
     val pinHash: String? = null,
     val metadata: DocumentMetadata = DocumentMetadata(),
     val scratchpadNotes: String = "",
+    val defaultEquationVariant: EquationVariant = EquationVariant.TEXTBOOK_LATEX,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

@@ -642,7 +642,7 @@ private fun estimateBlockHeightPt(block: DocBlock, colW: Float, fullW: Float, pa
         val captionH = if (block.label.isNotBlank()) 18f else 0f
         val availW = (fullW - boxPadX).coerceAtLeast(80f)
         val measuredH = if (context != null) {
-            measureMathEquationHeightPx(context, block.formula, availW, basePt, 0xFF1F242D.toInt(), block.autoWrap)
+            measureMathEquationHeightPx(context, block.formula, availW, basePt, 0xFF1F242D.toInt(), block.autoWrap, block.variant)
         } else {
             val nl = block.formula.count { it == '\n' } + 1
             val hasTall = block.formula.contains("\\frac") || block.formula.contains("\\sum") ||

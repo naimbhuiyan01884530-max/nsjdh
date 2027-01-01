@@ -218,6 +218,7 @@ fun WordRibbonContainer(
     onOpenBackups: () -> Unit = {},
     onExportInkPng: () -> Unit = {},
     onOpenInkColorPalette: () -> Unit = {},
+    onRepairAiMath: () -> Unit = {},
 ) {
     val activeStyle = state.activeStyle
     val activeP = state.activeParagraph
@@ -385,7 +386,7 @@ fun WordRibbonContainer(
                             )
                             RibbonTab.DRAW -> DrawRibbonContent(state, viewModel, onOpenDrawing, onOpenShapes, onOpenSignatures, onOpenLayers, onExportInkPng, onOpenInkColorPalette)
                             RibbonTab.LAYOUT -> LayoutRibbonContent(state, viewModel, onOpenHeaderFooter, onOpenCustomLayout, onOpenThemes, onOpenWatermark, onOpenEnvelopes, onOpenMailMerge)
-                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties, onOpenInspect, onOpenReviewingPane, onOpenCombineDocs, onOpenQuickTools, onOpenCalculator, onOpenScratchpad, onOpenBackups)
+                            RibbonTab.REVIEW -> ReviewRibbonContent(state, viewModel, onOpenStats, onOpenComments, onOpenHistory, onOpenFootnotes, onStartDictation, onOpenDocProperties, onOpenInspect, onOpenReviewingPane, onOpenCombineDocs, onOpenQuickTools, onOpenCalculator, onOpenScratchpad, onOpenBackups, onRepairAiMath)
                             RibbonTab.VIEW -> ViewRibbonContent(state, themeMode, viewModel, onOpenOutline, onOpenLayers, onOpenImmersiveReader, onExportGalleryBatch)
                         }
                     }
@@ -850,6 +851,7 @@ private fun ReviewRibbonContent(
     onOpenCalculator: () -> Unit = {},
     onOpenScratchpad: () -> Unit = {},
     onOpenBackups: () -> Unit = {},
+    onRepairAiMath: () -> Unit = {},
 ) {
     val s = LocalUiStrings.current
     val mins = state.pomodoroSecondsLeft / 60
@@ -857,6 +859,7 @@ private fun ReviewRibbonContent(
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RibbonActionTile(Icons.Outlined.AutoFixHigh, "Quick Tools", Modifier.weight(1f), onOpenQuickTools)
+            RibbonActionTile(Icons.Outlined.Functions, "AI Clean", Modifier.weight(1f), onRepairAiMath)
             RibbonActionTile(Icons.Outlined.Calculate, "Calc", Modifier.weight(1f), onOpenCalculator)
             RibbonActionTile(Icons.Outlined.EditNote, "Notes", Modifier.weight(1f), onOpenScratchpad)
             RibbonActionTile(Icons.Outlined.Backup, "Backups", Modifier.weight(1f), onOpenBackups)

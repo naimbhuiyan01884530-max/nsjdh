@@ -322,10 +322,28 @@ private fun emitWrappedSimple(node: MathNode, sb: StringBuilder, emit: (MathNode
     if (isSingle) emit(node) else { sb.append('('); emit(node); sb.append(')') }
 }
 
-class MathParser(private val input: String) {
+private val mathAstCache = java.util.concurrent.ConcurrentHashMap<String, MathNode>()
+
+fun clearMathAstCache() {
+    mathAstCache.clear()
+}
+
+fun parseMathCached(raw: String): MathNode {
+    val clean = if (raw.length > 2400) raw.take(2400) else raw
+    mathAstCache[clean]?.let { return it }
+    if (mathAstCache.size > 360) mathAstCache.clear()
+    val parsed = runCatching { MathParser(clean).parse() }.getOrElse { MathNode.TextRun(clean) }
+    mathAstCache[clean] = parsed
+    return parsed
+}
+
+class MathParser(private val input: String, private val depth: Int = 0) {
     private var pos = 0
 
-    fun parse(): MathNode = parseRow(stopAtCloseBrace = false, stopAtRight = false)
+    fun parse(): MathNode {
+        if (depth > 14 || input.length > 2400) return MathNode.TextRun(input.take(240))
+        return parseRow(stopAtCloseBrace = false, stopAtRight = false)
+    }
 
     private fun parseRow(
         stopAtCloseBrace: Boolean,
@@ -334,7 +352,9 @@ class MathParser(private val input: String) {
         stopAtAmpersand: Boolean = false,
     ): MathNode {
         val items = mutableListOf<MathNode>()
-        while (pos < input.length) {
+        var guard = 0
+        val maxIter = (input.length * 2 + 64).coerceAtMost(6000)
+        while (pos < input.length && guard++ < maxIter) {
             val ch = input[pos]
             if (stopAtCloseBrace && ch == '}') {
                 pos++
@@ -664,8 +684,8 @@ class MathParser(private val input: String) {
             if (close > 0) body = body.substring(close + 1).trim()
         }
         val rawRows = splitTopLevelRows(body)
-        val parsedRows = rawRows.map { r ->
-            splitTopLevelCols(r).map { c -> MathParser(c.trim()).parse() }
+        val parsedRows = rawRows.take(24).map { r ->
+            splitTopLevelCols(r).take(16).map { c -> MathParser(c.trim(), depth + 1).parse() }
         }.filter { it.isNotEmpty() }
 
         if (parsedRows.isEmpty()) return MathNode.TextRun("")
@@ -826,7 +846,7 @@ class MathParser(private val input: String) {
             }
             val inner = input.substring(s, pos)
             if (pos < input.length && input[pos] == ']') pos++
-            return MathParser(inner).parse()
+            return MathParser(inner, depth + 1).parse()
         }
         return null
     }
@@ -855,7 +875,7 @@ class MathParser(private val input: String) {
         }
         val inner = input.substring(start, pos)
         if (pos < input.length && input[pos] == ')') pos++
-        return MathParser(inner).parse()
+        return MathParser(inner, depth + 1).parse()
     }
 
     private fun readRawBraced(): String {

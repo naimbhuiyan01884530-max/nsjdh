@@ -54,6 +54,7 @@ val DocFontSpecs: List<DocFontSpec> = listOf(
     DocFontSpec("Nunito", R.font.nunito, FontCategory.SANS),
     DocFontSpec("Oswald", R.font.oswald, FontCategory.SANS),
     // Classic Serif & Editorial
+    DocFontSpec("STIX Two Text", R.font.stix_two_text, FontCategory.SERIF),
     DocFontSpec("Lora", R.font.lora, FontCategory.SERIF),
     DocFontSpec("Merriweather", R.font.merriweather, FontCategory.SERIF),
     DocFontSpec("Playfair Display", R.font.playfair_display, FontCategory.SERIF),
@@ -76,8 +77,8 @@ val AvailableDocFonts: List<String> = DocFontSpecs.map { it.key }
 private val DocFontSpecMap: Map<String, DocFontSpec> = DocFontSpecs.associateBy { it.key }
 private val DefaultInterFontSpec: DocFontSpec = DocFontSpecMap.getValue("Inter")
 
-private val FontFamilyCache: MutableMap<String, FontFamily> = mutableMapOf()
-private val AndroidTypefaceCache: MutableMap<String, Typeface> = mutableMapOf()
+private val FontFamilyCache: java.util.concurrent.ConcurrentHashMap<String, FontFamily> = java.util.concurrent.ConcurrentHashMap()
+private val AndroidTypefaceCache: java.util.concurrent.ConcurrentHashMap<String, Typeface> = java.util.concurrent.ConcurrentHashMap()
 
 private fun makeFamily(@FontRes resId: Int): FontFamily = FontFamily(
     Font(resId, FontWeight.Normal),
@@ -117,8 +118,8 @@ fun bengaliFallbackFor(key: String): FontFamily {
 fun isBengaliChar(ch: Char): Boolean = ch.code in 0x0980..0x09FF
 
 /**
- * Loads a cached Android [Typeface] for PDF export and Canvas rendering with automatic
- * Bengali bundled-font fallback (API 29+) so exported PDFs match the editor 1:1.
+ * Loads a cached Android [Typeface] for PDF export and Canvas rendering.
+ * Thread-safe and fast so background pagination and UI drawing never stall.
  */
 fun resolveAndroidTypeface(context: Context, key: String, bold: Boolean = false, italic: Boolean = false): Typeface {
     val style = when {
@@ -132,21 +133,8 @@ fun resolveAndroidTypeface(context: Context, key: String, bold: Boolean = false,
 
     val spec = resolveFontSpec(key)
     val base = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !spec.supportsBengali) {
-            val primaryFd = context.resources.openRawResourceFd(spec.resId)
-            val bnSpec = if (spec.category == FontCategory.SERIF) R.font.noto_serif_bengali else R.font.noto_sans_bengali
-            val primary = ResourcesCompat.getFont(context, spec.resId)
-            val bn = ResourcesCompat.getFont(context, bnSpec)
-            primaryFd?.close()
-            if (primary != null && bn != null) {
-                Typeface.create(primary, style)
-            } else {
-                primary?.let { Typeface.create(it, style) } ?: Typeface.create(Typeface.DEFAULT, style)
-            }
-        } else {
-            val raw = ResourcesCompat.getFont(context, spec.resId)
-            if (raw != null) Typeface.create(raw, style) else Typeface.create(Typeface.DEFAULT, style)
-        }
+        val raw = ResourcesCompat.getFont(context, spec.resId)
+        if (raw != null) Typeface.create(raw, style) else Typeface.create(Typeface.DEFAULT, style)
     }.getOrElse { Typeface.create(Typeface.DEFAULT, style) }
 
     AndroidTypefaceCache[cacheKey] = base

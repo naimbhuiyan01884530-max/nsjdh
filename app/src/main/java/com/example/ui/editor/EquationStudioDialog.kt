@@ -205,6 +205,7 @@ fun EquationStudioDialog(
     }
     var caption by remember { mutableStateOf(initial?.label ?: "") }
     var boxStyle by remember { mutableStateOf(initial?.boxStyle ?: EquationBoxStyle.NONE) }
+    var variant by remember { mutableStateOf(initial?.variant ?: com.example.data.model.EquationVariant.TEXTBOOK_LATEX) }
     var align by remember { mutableStateOf(initial?.align ?: EquationAlign.CENTER) }
     var scale by remember { mutableFloatStateOf(initial?.scale ?: 1.0f) }
     var isCompact by remember { mutableStateOf(initial?.isCompact ?: false) }
@@ -236,6 +237,7 @@ fun EquationStudioDialog(
             inkColorArgb = inkArgb,
             isCompact = isCompact,
             autoWrap = autoWrap,
+            variant = variant,
         )
     }
 
@@ -273,9 +275,11 @@ fun EquationStudioDialog(
                         .fillMaxWidth()
                         .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
                 ) {
-                    val pInk = inkArgb?.let { Color(it) } ?: Color(0xFF1F242D)
+                    val pInk = Color(resolveEquationInkColor(boxStyle, variant, inkArgb))
                     val innerMod = when (boxStyle) {
-                        EquationBoxStyle.NONE -> Modifier
+                        EquationBoxStyle.NONE -> if (variant.isDarkDefault) Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF101319)).border(0.9.dp, Color(0xFF2B3240), RoundedCornerShape(10.dp)) else Modifier
+                        EquationBoxStyle.DARK_NOTE -> Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF101319)).border(1.dp, Color(0xFF2B3240), RoundedCornerShape(10.dp))
+                        EquationBoxStyle.SEPIA_BOOK -> Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFF8F1E1)).border(1.dp, Color(0xFFD9C7A8), RoundedCornerShape(8.dp))
                         EquationBoxStyle.SOFT_CARD -> Modifier.clip(RoundedCornerShape(8.dp)).background(previewPrimary.copy(alpha = 0.06f))
                         EquationBoxStyle.THIN_BORDER -> Modifier.clip(RoundedCornerShape(8.dp)).border(0.9.dp, previewPrimary.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                         EquationBoxStyle.HIGHLIGHT_TINT -> Modifier.clip(RoundedCornerShape(8.dp)).background(previewPrimary.copy(alpha = 0.11f)).border(0.8.dp, previewPrimary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
@@ -291,7 +295,7 @@ fun EquationStudioDialog(
                         horizontalArrangement = pAlign,
                     ) {
                         Column(
-                            modifier = innerMod.padding(horizontal = if (boxStyle == EquationBoxStyle.NONE) 2.dp else 10.dp, vertical = if (boxStyle == EquationBoxStyle.NONE) 2.dp else 8.dp),
+                            modifier = innerMod.padding(horizontal = if (boxStyle == EquationBoxStyle.NONE && !variant.isDarkDefault) 2.dp else 12.dp, vertical = if (boxStyle == EquationBoxStyle.NONE && !variant.isDarkDefault) 2.dp else 10.dp),
                             horizontalAlignment = when (align) {
                                 EquationAlign.LEFT -> Alignment.Start
                                 EquationAlign.CENTER -> Alignment.CenterHorizontally
@@ -299,7 +303,7 @@ fun EquationStudioDialog(
                             },
                         ) {
                             if (caption.isNotBlank()) {
-                                Text(caption, fontSize = 11.5.sp, color = Color(0xFF5A6472), modifier = Modifier.padding(bottom = 2.dp))
+                                Text(caption, fontSize = 11.5.sp, color = if (boxStyle == EquationBoxStyle.DARK_NOTE || variant.isDarkDefault) Color(0xFFB4C0D2) else Color(0xFF5A6472), modifier = Modifier.padding(bottom = 2.dp))
                             }
                             MathEquationView(
                                 formula = tfv.text.ifBlank { "E = mc^2" },
@@ -309,6 +313,7 @@ fun EquationStudioDialog(
                                 autoWrap = autoWrap,
                                 maxWidthDp = 240f,
                                 wrapContentWidth = true,
+                                variant = variant,
                             )
                         }
                     }
@@ -445,8 +450,24 @@ fun EquationStudioDialog(
 
                 HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Style Controls: Box Style (Clean = default borderless!), Align, Scale, Caption
-                Text("Style & Placement", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Style Controls: 6 Premium Variants + Surface Presets + Align
+                Text("Typography Variant (6 Premium Styles)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.example.data.model.EquationVariant.entries.forEach { v ->
+                        FilterChip(
+                            selected = variant == v,
+                            onClick = {
+                                variant = v
+                                if (v == com.example.data.model.EquationVariant.DARK_NOTE) boxStyle = EquationBoxStyle.DARK_NOTE
+                            },
+                            label = { Text(v.label, fontSize = 11.sp, maxLines = 1) },
+                        )
+                    }
+                }
+                Text("Card Preset", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

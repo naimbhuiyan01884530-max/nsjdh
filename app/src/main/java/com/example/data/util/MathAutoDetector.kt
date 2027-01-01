@@ -189,7 +189,7 @@ object MathAutoDetector {
     }
 
     fun splitEmbeddedLatexBlocks(text: String): List<TextMathPart> {
-        if (text.isEmpty() || (!text.contains('\\') && !text.contains("$$"))) {
+        if (text.isEmpty() || text.length > 40_000 || (!text.contains('\\') && !text.contains("$$"))) {
             return listOf(TextMathPart(false, 0, text.length, text))
         }
         if (UrlOrPathRegex.containsMatchIn(text)) {
@@ -376,8 +376,10 @@ object MathAutoDetector {
                 while (j < text.length && text[j].isLetter()) j++
                 val word = text.substring(i, j)
                 if (braceDepth > 0 || leftRightDepth > 0) {
+                    if (braceDepth == 0 && AiMathNormalizer.isProseWord(word)) break
                     i = j; lastGoodEnd = i; consecutivePlainWords = 0; continue
                 }
+                if (AiMathNormalizer.isProseWord(word)) break
                 if (word in CommonDifferentials || (sawThinSpaceBeforeDiff && word.length <= 3)) {
                     i = j; lastGoodEnd = i; consecutivePlainWords = 0; sawThinSpaceBeforeDiff = false
                     var peek = j
@@ -392,12 +394,11 @@ object MathAutoDetector {
                     text.getOrNull(p)
                 }
                 val followedByMathOp = nextNonWs != null && nextNonWs in "=+-*/^_()[]{}|\\,"
-                if (word.length == 1 || followedByMathOp) {
+                if (word.length == 1 || (followedByMathOp && !AiMathNormalizer.isProseWord(word))) {
                     i = j; lastGoodEnd = i; consecutivePlainWords = 0; continue
                 }
                 consecutivePlainWords++
-                if (consecutivePlainWords >= 2) break
-                break
+                if (consecutivePlainWords >= 1) break
             }
 
             if (braceDepth == 0) break

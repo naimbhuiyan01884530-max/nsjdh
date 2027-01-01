@@ -1601,9 +1601,9 @@ class EditorViewModel(
     }
 
     private fun buildMathSuggestion(blockId: String, text: String): MathSuggestion? {
-        if (text.length < 2 || text.length > 25_000) return null
+        if (text.length < 2 || text.length > 8_000) return null
         if (dismissedMathTexts[blockId] == text) return null
-        val wholeMatch = if (text.length <= 2000) MathAutoDetector.detectEquation(text, strictForAutoEnter = false) else null
+        val wholeMatch = if (text.length <= 1600) MathAutoDetector.detectEquation(text, strictForAutoEnter = false) else null
         if (wholeMatch != null) {
             return MathSuggestion(blockId, wholeMatch, text, isEmbeddedExtract = false)
         }
@@ -1694,53 +1694,82 @@ class EditorViewModel(
     ): Boolean {
         val pastedStart = changedRange.first.coerceIn(0, newFullText.length)
         val pastedEnd = (changedRange.last + 1).coerceIn(pastedStart, newFullText.length)
-        val pasted = newFullText.substring(pastedStart, pastedEnd)
-        if (pasted.length < 6) return false
+        val rawPasted = newFullText.substring(pastedStart, pastedEnd)
+        if (rawPasted.length < 6 || rawPasted.length > 30_000) return false
+
+        val normalized = com.example.data.util.AiMathNormalizer.normalizeAiMathText(rawPasted)
+        val pasted = normalized.text
+        val docDefaultVar = _uiState.value.document.defaultEquationVariant
 
         val wholePaste = MathAutoDetector.isStrongLatexPaste(pasted)
-        val parts = if (wholePaste != null && validateLatexSyntax(wholePaste.formula) == null) {
+        val parts = if (wholePaste != null && validateLatexSyntax(wholePaste.formula) == null &&
+            com.example.data.util.AiMathNormalizer.isDisplayWorthyMath(wholePaste.formula, pasted.trim().startsWith("$$") || pasted.trim().startsWith("\\["))
+        ) {
             listOf(TextMathPart(isMath = true, startIndex = 0, endIndex = pasted.length, text = wholePaste.formula, caption = wholePaste.caption))
         } else {
             val split = MathAutoDetector.splitEmbeddedLatexBlocks(pasted)
             val validMathCount = split.count { it.isMath && validateLatexSyntax(it.text) == null }
+            if (validMathCount == 0 && normalized.healedBreaks == 0) return false
             if (validMathCount == 0) return false
             split.map { part ->
                 if (part.isMath && validateLatexSyntax(part.text) != null) part.copy(isMath = false) else part
             }
         }
 
-        val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newFullText, existing.spans)
-        val updatedSource = existing.copy(text = newFullText, spans = adjustedSpans)
-
+        val beforeRaw = newFullText.substring(0, pastedStart)
+        val afterRaw = newFullText.substring(pastedEnd)
         val replacement = mutableListOf<DocBlock>()
-        val before = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(updatedSource, 0, pastedStart, newId = existing.id))
-        if (before.text.isNotBlank()) replacement.add(before)
-
+        val inlineBuf = StringBuilder(beforeRaw)
         var eqCount = 0
-        for (part in parts) {
-            if (part.isMath) {
-                eqCount++
-                replacement.add(
-                    DocBlock.Equation(
-                        formula = part.text,
-                        label = part.caption,
-                        boxStyle = EquationBoxStyle.NONE,
-                        align = EquationAlign.CENTER,
-                        scale = 1.0f,
-                        autoWrap = true,
-                    )
-                )
-            } else {
-                val pSlice = trimBoundaryNewlinesKeepingSpans(
-                    sliceParagraphKeepingSpans(updatedSource, pastedStart + part.startIndex, pastedStart + part.endIndex)
-                )
-                if (pSlice.text.isNotBlank()) replacement.add(pSlice)
+        var inlineCount = 0
+        var reusedOrigId = false
+
+        fun flushParagraphBuf() {
+            val txt = inlineBuf.toString().trim('\n', '\r')
+            inlineBuf.clear()
+            if (txt.isNotBlank()) {
+                val id = if (!reusedOrigId) { reusedOrigId = true; existing.id } else UUID.randomUUID().toString()
+                replacement.add(existing.copy(id = id, text = txt, spans = emptyList()))
             }
         }
 
-        if (eqCount == 0) return false
-        val after = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(updatedSource, pastedEnd, newFullText.length))
-        val focusTarget = if (after.text.isNotBlank()) after else DocBlock.Paragraph(text = "")
+        for (part in parts) {
+            if (!part.isMath) {
+                inlineBuf.append(part.text)
+            } else {
+                val rawPart = part.text
+                val wasExplicit = rawPart.trim().startsWith("$$") || rawPart.trim().startsWith("\\[") || rawPart.contains("\\begin{")
+                val (lead, cleanF, trail) = com.example.data.util.AiMathNormalizer.trimProseFromFormula(rawPart)
+                val targetF = cleanF.ifBlank { rawPart.trim() }
+                if (com.example.data.util.AiMathNormalizer.isDisplayWorthyMath(targetF, wasExplicit)) {
+                    if (lead.isNotBlank()) inlineBuf.append(lead)
+                    flushParagraphBuf()
+                    eqCount++
+                    replacement.add(
+                        DocBlock.Equation(
+                            formula = targetF,
+                            label = part.caption,
+                            boxStyle = EquationBoxStyle.NONE,
+                            align = EquationAlign.CENTER,
+                            scale = 1.0f,
+                            autoWrap = true,
+                            variant = docDefaultVar,
+                        )
+                    )
+                    if (trail.isNotBlank()) inlineBuf.append(trail)
+                } else {
+                    // Keep short/inline math flowing cleanly inside the sentence!
+                    inlineBuf.append(lead).append('$').append(targetF).append('$').append(trail)
+                    inlineCount++
+                }
+            }
+        }
+
+        if (eqCount == 0 && inlineCount == 0) return false
+        inlineBuf.append(afterRaw)
+        val tailId = if (!reusedOrigId) { reusedOrigId = true; existing.id } else UUID.randomUUID().toString()
+        val tailTxt = inlineBuf.toString().trim('\n', '\r')
+        val focusTarget = if (tailTxt.isNotBlank()) existing.copy(id = tailId, text = tailTxt, spans = emptyList()) else DocBlock.Paragraph(id = tailId, text = "")
         replacement.add(focusTarget)
 
         val docBefore = _uiState.value.document
@@ -1750,14 +1779,12 @@ class EditorViewModel(
                 if (b.id == existing.id) replacement else listOf(b)
             }
         )
-        val nextSlices = paginateBlocks(
-            blocks = updatedDoc.blocks,
-            setup = updatedDoc.pageSetup,
-            footnoteCount = updatedDoc.footnotes.size,
-            context = getApplication(),
-        )
-        val targetIdx = updatedDoc.blocks.indexOfFirst { it.id == focusTarget.id }
-        val targetPage = if (targetIdx >= 0) findPageForParagraphCursor(nextSlices, focusTarget.id, targetIdx, 0) else null
+        val statusMsg = buildString {
+            append("AI Paste healed: ")
+            if (inlineCount > 0) append("$inlineCount inline ")
+            if (eqCount > 0) append("$eqCount display ")
+            if (normalized.healedBreaks > 0) append("(${normalized.healedBreaks} breaks fixed)")
+        }.trim()
 
         _uiState.update {
             it.copy(
@@ -1765,10 +1792,9 @@ class EditorViewModel(
                 activeBlockId = focusTarget.id,
                 focusBlockId = focusTarget.id,
                 activeParagraph = focusTarget,
-                activeSelection = TextRange.Zero,
-                activePdfPageIndex = targetPage ?: it.activePdfPageIndex,
+                activeSelection = TextRange(focusTarget.text.length),
                 detectedMathSuggestion = null,
-                statusMessage = if (eqCount == 1) "Equation extracted cleanly • Undo for raw text" else "Extracted $eqCount equations • Undo for raw text",
+                statusMessage = statusMsg,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
@@ -1841,58 +1867,82 @@ class EditorViewModel(
     }
 
     fun convertAllLatexInDocument() {
-        var convertedCount = 0
-        updateDocument(forceUndo = true) { doc ->
-            val updated = mutableListOf<DocBlock>()
-            for (b in doc.blocks) {
-                if (b is DocBlock.Paragraph && b.text.isNotBlank() && !b.locked) {
-                    val parts = MathAutoDetector.splitEmbeddedLatexBlocks(b.text)
-                    val validMath = parts.count { it.isMath && validateLatexSyntax(it.text) == null }
-                    if (validMath > 0) {
-                        var reusedId = false
-                        for (part in parts) {
-                            if (part.isMath && validateLatexSyntax(part.text) == null) {
-                                convertedCount++
-                                updated.add(
-                                    DocBlock.Equation(
-                                        formula = part.text,
-                                        label = part.caption,
-                                        boxStyle = EquationBoxStyle.NONE,
-                                        align = EquationAlign.CENTER,
-                                        scale = 1.0f,
-                                        autoWrap = true,
-                                    )
-                                )
-                            } else {
-                                val id = if (!reusedId) { reusedId = true; b.id } else UUID.randomUUID().toString()
-                                val sliced = trimBoundaryNewlinesKeepingSpans(sliceParagraphKeepingSpans(b, part.startIndex, part.endIndex, newId = id))
-                                if (sliced.text.isNotBlank()) updated.add(sliced)
-                            }
-                        }
-                    } else {
-                        val m = MathAutoDetector.detectEquation(b.text, strictForAutoEnter = true)
-                        if (m != null && m.isStrongLatex && validateLatexSyntax(m.formula) == null) {
-                            convertedCount++
-                            updated.add(
-                                DocBlock.Equation(
-                                    formula = m.formula,
-                                    label = m.caption,
-                                    boxStyle = EquationBoxStyle.NONE,
-                                    align = EquationAlign.CENTER,
-                                    autoWrap = true,
-                                )
-                            )
-                        } else updated.add(b)
-                    }
-                } else updated.add(b)
+        val docSnapshot = _uiState.value.document
+        viewModelScope.launch {
+            emitStatus("Scanning equations…")
+            val result = withContext(Dispatchers.Default) {
+                com.example.data.util.AiMathNormalizer.repairDocumentAiMath(
+                    blocks = docSnapshot.blocks,
+                    defaultVariant = docSnapshot.defaultEquationVariant,
+                    validateLatex = { validateLatexSyntax(it) },
+                )
             }
-            doc.copy(blocks = updated)
+            if (result.totalFixes > 0) {
+                updateDocument(forceUndo = true) { doc ->
+                    doc.copy(blocks = result.blocks)
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    detectedMathSuggestion = null,
+                    statusMessage = if (result.totalFixes > 0) {
+                        "Cleaned: ${result.inlineWrapped} inline, ${result.displayExtracted} display, ${result.joinedSplits} rejoined"
+                    } else "No broken or raw LaTeX found",
+                )
+            }
         }
-        _uiState.update {
-            it.copy(
-                detectedMathSuggestion = null,
-                statusMessage = if (convertedCount > 0) "Extracted $convertedCount LaTeX equation(s)" else "No raw LaTeX found",
-            )
+    }
+
+    /**
+     * Manual AI Text Cleaner: repairs split lines, broken spaces, prose leaks, and inline/display
+     * equations in existing documents off the main thread (ANR-safe).
+     */
+    fun repairAiMathInDocument() {
+        convertAllLatexInDocument()
+    }
+
+    /**
+     * Applies an equation's typography variant and box preset across every equation block and
+     * floating equation overlay in the document in one background atomic update.
+     */
+    fun applyEquationStyleToAll(
+        variant: com.example.data.model.EquationVariant,
+        boxStyle: EquationBoxStyle,
+    ) {
+        val docSnapshot = _uiState.value.document
+        viewModelScope.launch {
+            val (newBlocks, newOverlays, count) = withContext(Dispatchers.Default) {
+                var c = 0
+                val nb = docSnapshot.blocks.map { b ->
+                    if (b is DocBlock.Equation) {
+                        c++
+                        b.copy(
+                            variant = variant,
+                            boxStyle = boxStyle,
+                            inkColorArgb = if (boxStyle == EquationBoxStyle.DARK_NOTE || variant.isDarkDefault || boxStyle == EquationBoxStyle.SEPIA_BOOK) null else b.inkColorArgb,
+                        )
+                    } else b
+                }
+                val ovFill = when (boxStyle) {
+                    EquationBoxStyle.DARK_NOTE -> 0xFF101319.toInt()
+                    EquationBoxStyle.SEPIA_BOOK -> 0xFFF8F1E1.toInt()
+                    EquationBoxStyle.SOFT_CARD -> 0x102B579A
+                    EquationBoxStyle.HIGHLIGHT_TINT -> 0x1C2B579A
+                    else -> if (variant.isDarkDefault) 0xFF101319.toInt() else 0x00000000
+                }
+                val ovInk = com.example.ui.editor.resolveEquationInkColor(boxStyle, variant, null)
+                val no = docSnapshot.overlays.map { o ->
+                    if (o.kind == OverlayKind.EQUATION) {
+                        c++
+                        o.copy(equationVariant = variant, fillArgb = ovFill, textColorArgb = ovInk)
+                    } else o
+                }
+                Triple(nb, no, c)
+            }
+            updateDocument(forceUndo = true) { doc ->
+                doc.copy(blocks = newBlocks, overlays = newOverlays, defaultEquationVariant = variant)
+            }
+            emitStatus("Applied ${variant.label} + ${boxStyle.label} to $count equation(s)")
         }
     }
 
@@ -1914,7 +1964,7 @@ class EditorViewModel(
     }
 
     fun updateEquationBlock(updated: DocBlock.Equation) {
-        updateDocument(forceUndo = true) { doc ->
+        updateDocument(recordUndo = true, forceUndo = false) { doc ->
             doc.copy(blocks = doc.blocks.map { b ->
                 if (b.id == updated.id && b is DocBlock.Equation) updated else b
             })
@@ -1932,13 +1982,16 @@ class EditorViewModel(
         boxStyle: EquationBoxStyle = EquationBoxStyle.NONE,
     ) {
         val pageIdx = _uiState.value.activePdfPageIndex.coerceAtLeast(0)
+        val defVar = _uiState.value.document.defaultEquationVariant
         val fill = when (boxStyle) {
+            EquationBoxStyle.DARK_NOTE -> 0xFF101319.toInt()
+            EquationBoxStyle.SEPIA_BOOK -> 0xFFF8F1E1.toInt()
             EquationBoxStyle.SOFT_CARD -> 0x102B579A
             EquationBoxStyle.HIGHLIGHT_TINT -> 0x1C2B579A
-            else -> 0x00000000
+            else -> if (defVar.isDarkDefault) 0xFF101319.toInt() else 0x00000000
         }
         val strokeW = when (boxStyle) {
-            EquationBoxStyle.THIN_BORDER, EquationBoxStyle.HIGHLIGHT_TINT -> 1f
+            EquationBoxStyle.THIN_BORDER, EquationBoxStyle.HIGHLIGHT_TINT, EquationBoxStyle.DARK_NOTE, EquationBoxStyle.SEPIA_BOOK -> 1f
             else -> 0f
         }
         val item = PageOverlayItem(
@@ -1950,9 +2003,10 @@ class EditorViewModel(
             hFrac = 0.12f,
             text = formula.ifBlank { "E = mc^2" },
             fillArgb = fill,
-            strokeArgb = 0x802B579A.toInt(),
+            strokeArgb = if (boxStyle == EquationBoxStyle.DARK_NOTE) 0xFF2B3240.toInt() else if (boxStyle == EquationBoxStyle.SEPIA_BOOK) 0xFFD9C7A8.toInt() else 0x802B579A.toInt(),
             strokeWidthDp = strokeW,
-            textColorArgb = inkArgb ?: 0xFF1F242D.toInt(),
+            textColorArgb = com.example.ui.editor.resolveEquationInkColor(boxStyle, defVar, inkArgb),
+            equationVariant = defVar,
             zIndex = (_uiState.value.document.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1,
         )
         updateDocument(forceUndo = true) { doc -> doc.copy(overlays = doc.overlays + item) }
@@ -3364,12 +3418,19 @@ class EditorViewModel(
     }
 
     fun cleanDocumentTypography() {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(blocks = doc.blocks.map { b ->
-                if (b is DocBlock.Paragraph) b.copy(text = fixSmartTypographyAndBengali(cleanExtraWhitespaceSmart(b.text))) else b
-            })
+        val docSnapshot = _uiState.value.document
+        viewModelScope.launch {
+            val cleanedBlocks = withContext(Dispatchers.Default) {
+                docSnapshot.blocks.map { b ->
+                    if (b is DocBlock.Paragraph && !b.locked) {
+                        val norm = com.example.data.util.AiMathNormalizer.normalizeAiMathText(b.text)
+                        b.copy(text = fixSmartTypographyAndBengali(cleanExtraWhitespaceSmart(norm.text)))
+                    } else b
+                }
+            }
+            updateDocument(forceUndo = true) { doc -> doc.copy(blocks = cleanedBlocks) }
+            emitStatus("Document typography & AI spacing cleaned")
         }
-        emitStatus("Document typography cleaned")
     }
 
     fun updateScratchpadNotes(notes: String) {

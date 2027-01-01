@@ -795,7 +795,7 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
             val padX = if (item.tightFit) (if (hasBorder) item.strokeWidthDp + 1f else 0f) else (if (hasBorder) 4f else 1f)
             val padY = if (item.tightFit) (if (hasBorder) item.strokeWidthDp + 1f else 0f) else (if (hasBorder) 3f else 1f)
             val refFont = 18f
-            val (natW, natH) = remember(formula, item.textColorArgb) {
+            val (natW, natH) = remember(formula, item.textColorArgb, item.equationVariant) {
                 measureMathEquationSizePx(
                     context = context,
                     formula = formula,
@@ -803,6 +803,7 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
                     baseFontPx = refFont,
                     inkColor = item.textColorArgb,
                     autoWrap = false,
+                    variant = item.equationVariant,
                 )
             }
             BoxWithConstraints(
@@ -826,6 +827,7 @@ private fun OverlayVisualContent(item: PageOverlayItem, bmp: Bitmap?) {
                     autoWrap = false,
                     maxWidthDp = (availW + 40f).coerceAtLeast(24f),
                     wrapContentWidth = true,
+                    variant = item.equationVariant,
                 )
             }
         }
