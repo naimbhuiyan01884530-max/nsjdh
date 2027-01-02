@@ -447,28 +447,52 @@ fun ShapesAndStampsDialog(
         OverlayKind.BRACKET, OverlayKind.ARROW, OverlayKind.LINE,
         OverlayKind.CALLOUT,
     )
-    val stamps = listOf("APPROVED", "DRAFT", "PAID", "CONFIDENTIAL", "FINAL", "COPY", "URGENT", "SIGN HERE", "REVIEWED", "✓", "✗")
+    val accent = MaterialTheme.colorScheme.primary
+    val fillTint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Shapes, Boxes & Stamps") },
+        title = { Text("Shapes & Text Boxes") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("SHAPES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                shapes.chunked(3).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                shapes.chunked(4).forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { k ->
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f).clickable {
-                                    val defFill = if (k == OverlayKind.ARROW || k == OverlayKind.LINE || k == OverlayKind.BRACKET) 0x00000000 else 0xFFDBEAFE.toInt()
-                                    onInsertOverlay(k, "", 0xFF2B579A.toInt(), defFill)
-                                    onDismiss()
-                                },
-                            ) { Text(k.label, fontSize = 11.5.sp, modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)) }
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val defFill = if (k == OverlayKind.ARROW || k == OverlayKind.LINE || k == OverlayKind.BRACKET) 0x00000000 else 0xFFDBEAFE.toInt()
+                                        onInsertOverlay(k, "", 0xFF2B579A.toInt(), defFill)
+                                        onDismiss()
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    ShapeMiniVectorPreview(
+                                        kind = k,
+                                        strokeColor = accent,
+                                        fillColor = fillTint,
+                                        modifier = Modifier.size(30.dp),
+                                    )
+                                    Text(
+                                        text = k.label,
+                                        fontSize = 9.5.sp,
+                                        maxLines = 1,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
                 Text("TEXT BOX / NOTE / REDACT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -478,31 +502,158 @@ fun ShapesAndStampsDialog(
                     OutlinedButton(onClick = { onInsertOverlay(OverlayKind.STICKY_NOTE, noteText.ifBlank { "Note" }, 0xFFC4A025.toInt(), 0xFFFFF4B8.toInt()); onDismiss() }, modifier = Modifier.weight(1f)) { Text("Note", fontSize = 11.sp) }
                     OutlinedButton(onClick = { onInsertOverlay(OverlayKind.REDACTION, "", 0xFF000000.toInt(), 0xFF000000.toInt()); onDismiss() }, modifier = Modifier.weight(1f)) { Text("Redact", fontSize = 11.sp) }
                 }
-                Text("STAMPS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                stamps.chunked(3).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { st ->
-                            val col = when (st) {
-                                "APPROVED", "PAID", "✓" -> 0xFF2E6B47.toInt()
-                                "CONFIDENTIAL", "URGENT", "✗" -> 0xFF9E3B3B.toInt()
-                                else -> 0xFF2B579A.toInt()
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(col).copy(alpha = 0.1f),
-                                modifier = Modifier.weight(1f).border(1.dp, Color(col), RoundedCornerShape(6.dp)).clickable { onInsertOverlay(OverlayKind.STAMP, st, col, 0x00000000); onDismiss() },
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp)) {
-                                    Text(st, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(col), maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+@Composable
+internal fun ShapeMiniVectorPreview(
+    kind: OverlayKind,
+    strokeColor: Color,
+    fillColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val pad = 3.dp.toPx()
+        val sw = 1.8.dp.toPx()
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val iw = w - pad * 2
+        val ih = h - pad * 2
+
+        when (kind) {
+            OverlayKind.RECT -> {
+                drawRect(fillColor, Offset(pad, pad + ih * 0.14f), androidx.compose.ui.geometry.Size(iw, ih * 0.72f))
+                drawRect(strokeColor, Offset(pad, pad + ih * 0.14f), androidx.compose.ui.geometry.Size(iw, ih * 0.72f), style = stroke)
+            }
+            OverlayKind.ROUNDED_RECT -> {
+                val cr = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                drawRoundRect(fillColor, Offset(pad, pad + ih * 0.14f), androidx.compose.ui.geometry.Size(iw, ih * 0.72f), cr)
+                drawRoundRect(strokeColor, Offset(pad, pad + ih * 0.14f), androidx.compose.ui.geometry.Size(iw, ih * 0.72f), cr, style = stroke)
+            }
+            OverlayKind.CIRCLE -> {
+                drawOval(fillColor, Offset(pad, pad), androidx.compose.ui.geometry.Size(iw, ih))
+                drawOval(strokeColor, Offset(pad, pad), androidx.compose.ui.geometry.Size(iw, ih), style = stroke)
+            }
+            OverlayKind.TRIANGLE -> {
+                val p = Path().apply {
+                    moveTo(w / 2f, pad)
+                    lineTo(w - pad, h - pad)
+                    lineTo(pad, h - pad)
+                    close()
+                }
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.DIAMOND -> {
+                val p = Path().apply {
+                    moveTo(w / 2f, pad)
+                    lineTo(w - pad, h / 2f)
+                    lineTo(w / 2f, h - pad)
+                    lineTo(pad, h / 2f)
+                    close()
+                }
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.STAR -> {
+                val cx = w / 2f; val cy = h / 2f
+                val rOut = minOf(iw, ih) * 0.48f
+                val rIn = rOut * 0.45f
+                val p = Path()
+                for (i in 0 until 10) {
+                    val ang = Math.toRadians((i * 36 - 90).toDouble())
+                    val r = if (i % 2 == 0) rOut else rIn
+                    val x = cx + (r * kotlin.math.cos(ang)).toFloat()
+                    val y = cy + (r * kotlin.math.sin(ang)).toFloat()
+                    if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                }
+                p.close()
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.HEART -> {
+                val p = Path().apply {
+                    moveTo(w * 0.5f, h * 0.86f)
+                    cubicTo(w * 0.1f, h * 0.58f, w * 0.08f, h * 0.18f, w * 0.34f, h * 0.22f)
+                    cubicTo(w * 0.44f, h * 0.24f, w * 0.5f, h * 0.34f, w * 0.5f, h * 0.34f)
+                    cubicTo(w * 0.5f, h * 0.34f, w * 0.56f, h * 0.24f, w * 0.66f, h * 0.22f)
+                    cubicTo(w * 0.92f, h * 0.18f, w * 0.9f, h * 0.58f, w * 0.5f, h * 0.86f)
+                    close()
+                }
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.HEXAGON -> {
+                val p = Path().apply {
+                    moveTo(pad + iw * 0.25f, pad + ih * 0.1f)
+                    lineTo(pad + iw * 0.75f, pad + ih * 0.1f)
+                    lineTo(w - pad, h / 2f)
+                    lineTo(pad + iw * 0.75f, h - pad - ih * 0.1f)
+                    lineTo(pad + iw * 0.25f, h - pad - ih * 0.1f)
+                    lineTo(pad, h / 2f)
+                    close()
+                }
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.BANNER -> {
+                val p = Path().apply {
+                    moveTo(pad, pad + ih * 0.22f)
+                    lineTo(w - pad, pad + ih * 0.22f)
+                    lineTo(w - pad - iw * 0.16f, h / 2f)
+                    lineTo(w - pad, h - pad - ih * 0.22f)
+                    lineTo(pad, h - pad - ih * 0.22f)
+                    lineTo(pad + iw * 0.16f, h / 2f)
+                    close()
+                }
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.BRACKET -> {
+                val p = Path().apply {
+                    moveTo(w * 0.62f, pad)
+                    cubicTo(w * 0.35f, pad, w * 0.52f, h * 0.42f, w * 0.32f, h * 0.5f)
+                    cubicTo(w * 0.52f, h * 0.58f, w * 0.35f, h - pad, w * 0.62f, h - pad)
+                }
+                drawPath(p, strokeColor, style = stroke)
+            }
+            OverlayKind.ARROW -> {
+                val cy = h / 2f
+                drawLine(strokeColor, Offset(pad, cy), Offset(w - pad, cy), strokeWidth = sw, cap = StrokeCap.Round)
+                val head = Path().apply {
+                    moveTo(w - pad - 6.dp.toPx(), cy - 5.dp.toPx())
+                    lineTo(w - pad, cy)
+                    lineTo(w - pad - 6.dp.toPx(), cy + 5.dp.toPx())
+                }
+                drawPath(head, strokeColor, style = stroke)
+            }
+            OverlayKind.LINE -> {
+                drawLine(strokeColor, Offset(pad, h - pad - 2f), Offset(w - pad, pad + 2f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+            OverlayKind.CALLOUT -> {
+                val p = Path().apply {
+                    moveTo(pad, pad + ih * 0.1f)
+                    lineTo(w - pad, pad + ih * 0.1f)
+                    lineTo(w - pad, h * 0.68f)
+                    lineTo(w * 0.45f, h * 0.68f)
+                    lineTo(w * 0.25f, h - pad)
+                    lineTo(w * 0.28f, h * 0.68f)
+                    lineTo(pad, h * 0.68f)
+                    close()
+                }
+                drawPath(p, fillColor)
+                drawPath(p, strokeColor, style = stroke)
+            }
+            else -> {
+                drawRect(fillColor, Offset(pad, pad), androidx.compose.ui.geometry.Size(iw, ih))
+                drawRect(strokeColor, Offset(pad, pad), androidx.compose.ui.geometry.Size(iw, ih), style = stroke)
+            }
+        }
+    }
 }
 
 @Composable

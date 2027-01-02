@@ -44,10 +44,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import com.example.data.util.ImageHelper
 import com.example.data.model.DocumentMetadata
 import com.example.data.model.PageBorderStyle
 import com.example.data.model.PageSetup
 import com.example.data.model.TableStylePreset
+import com.example.ui.theme.DocFontSpecs
+import com.example.ui.theme.resolveFontFamily
+import kotlinx.coroutines.launch
 
 data class DocThemePreset(
     val id: String,
@@ -116,66 +134,283 @@ fun DocumentThemesDialog(
 @Composable
 fun WatermarkGalleryDialog(
     pageSetup: PageSetup,
-    onApply: (text: String, opacity: Float, angle: Float, colorArgb: Int, scale: Float) -> Unit,
+    onApply: (
+        text: String,
+        opacity: Float,
+        angle: Float,
+        colorArgb: Int,
+        scale: Float,
+        fontFamily: String,
+        imageFileName: String?,
+        washout: Boolean,
+    ) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(pageSetup.watermarkText) }
-    var opacity by remember { mutableFloatStateOf(pageSetup.watermarkOpacity) }
-    var angle by remember { mutableFloatStateOf(pageSetup.watermarkAngleDeg) }
-    var colorArgb by remember { mutableIntStateOf(pageSetup.watermarkColorArgb) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // 0 = No watermark, 1 = Picture watermark, 2 = Text watermark
+    var mode by remember {
+        mutableIntStateOf(
+            when {
+                pageSetup.watermarkImageFileName != null -> 1
+                pageSetup.watermarkText.isNotBlank() -> 2
+                else -> 0
+            },
+        )
+    }
+    var imageFileName by remember { mutableStateOf(pageSetup.watermarkImageFileName) }
+    var washout by remember { mutableStateOf(pageSetup.watermarkWashout) }
     var scale by remember { mutableFloatStateOf(pageSetup.watermarkScale) }
 
-    val presets = listOf("", "CONFIDENTIAL", "DRAFT", "COPY", "SAMPLE", "URGENT", "DO NOT COPY", "খসড়া", "গোপনীয়", "নমুনা")
-    val colors = listOf(0xFF2B579A.toInt(), 0xFF6B7280.toInt(), 0xFF991B1B.toInt(), 0xFF166534.toInt(), 0xFF6B21A8.toInt(), 0xFF0F172A.toInt())
+    var text by remember { mutableStateOf(pageSetup.watermarkText.ifBlank { "CONFIDENTIAL" }) }
+    var fontFamily by remember { mutableStateOf(pageSetup.watermarkFontFamily.ifBlank { "Inter" }) }
+    var opacity by remember { mutableFloatStateOf(pageSetup.watermarkOpacity) }
+    var semitransparent by remember { mutableStateOf(pageSetup.watermarkOpacity < 0.3f) }
+    var isDiagonal by remember { mutableStateOf(kotlin.math.abs(pageSetup.watermarkAngleDeg) > 1f) }
+    var colorArgb by remember { mutableIntStateOf(pageSetup.watermarkColorArgb) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Watermark Gallery") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    presets.forEach { p ->
-                        FilterChip(
-                            selected = text == p,
-                            onClick = { text = p },
-                            label = { Text(p.ifEmpty { "None" }, fontSize = 11.sp) },
-                        )
-                    }
+    var showScaleMenu by remember { mutableStateOf(false) }
+    var showTextPresetMenu by remember { mutableStateOf(false) }
+    var showFontMenu by remember { mutableStateOf(false) }
+    var showSizeMenu by remember { mutableStateOf(false) }
+    var showFullColorPicker by remember { mutableStateOf(false) }
+
+    val picturePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val saved = ImageHelper.importImageFromUri(context, uri)
+                if (saved != null) {
+                    imageFileName = saved
+                    mode = 1
                 }
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("Custom Text") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("Color", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    colors.forEach { c ->
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color(c))
-                                .border(if (colorArgb == c) 2.5.dp else 1.dp, if (colorArgb == c) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                                .clickable { colorArgb = c },
-                        )
-                    }
-                }
-                Text("Opacity: ${(opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.03f..0.45f)
-                Text("Angle: ${angle.toInt()}°", style = MaterialTheme.typography.labelSmall)
-                Slider(value = angle, onValueChange = { angle = it }, valueRange = -75f..75f)
-                Text("Size: ${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                Slider(value = scale, onValueChange = { scale = it }, valueRange = 0.5f..1.8f)
             }
-        },
-        confirmButton = {
-            Button(onClick = { onApply(text.trim(), opacity, angle, colorArgb, scale); onDismiss() }) { Text("Apply") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
+
+    val textPresets = listOf("ASAP", "CONFIDENTIAL", "COPY", "DO NOT COPY", "DRAFT", "ORIGINAL", "SAMPLE", "URGENT", "খসড়া", "গোপনীয়", "নমুনা")
+    val quickColors = listOf(0xFF808080.toInt(), 0xFF2B579A.toInt(), 0xFF991B1B.toInt(), 0xFF166534.toInt(), 0xFF6B21A8.toInt(), 0xFF0F172A.toInt())
+    val scaleOptions = listOf(1.0f to "Auto", 0.5f to "50%", 1.0f to "100%", 1.35f to "150%", 1.8f to "200%")
+    val sizeOptions = listOf(1.0f to "Auto", 0.65f to "36", 0.85f to "48", 1.05f to "60", 1.3f to "72", 1.6f to "96")
+
+    if (showFullColorPicker) {
+        FullColorPaletteDialog(
+            title = "Watermark Color",
+            initialArgb = colorArgb,
+            showOpacitySlider = false,
+            allowTransparent = false,
+            onDismiss = { showFullColorPicker = false },
+            onApply = { c -> colorArgb = c; showFullColorPicker = false },
+        )
+    }
+
+    fun applyNow() {
+        when (mode) {
+            0 -> onApply("", opacity, if (isDiagonal) -35f else 0f, colorArgb, scale, fontFamily, null, washout)
+            1 -> onApply("", opacity, 0f, colorArgb, scale, fontFamily, imageFileName, washout)
+            else -> onApply(
+                text.trim(),
+                if (semitransparent) opacity.coerceIn(0.05f, 0.22f) else 0.45f,
+                if (isDiagonal) -35f else 0f,
+                colorArgb,
+                scale,
+                fontFamily,
+                null,
+                washout,
+            )
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Printed Watermark", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+                // No watermark
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { mode = 0 }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = mode == 0, onClick = { mode = 0 })
+                    Text("No watermark", style = MaterialTheme.typography.bodyMedium)
+                }
+
+                // Picture watermark
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { mode = 1 }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = mode == 1, onClick = { mode = 1 })
+                    Text("Picture watermark", style = MaterialTheme.typography.bodyMedium)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 34.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                mode = 1
+                                picturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            enabled = true,
+                        ) { Text(if (imageFileName == null) "Select Picture..." else "Change Picture...", fontSize = 12.sp) }
+                        if (imageFileName != null) {
+                            Text("✓ Selected", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Scale:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)).clickable(enabled = mode == 1) { showScaleMenu = true },
+                            ) {
+                                Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${(scale * 100).toInt()}%", fontSize = 12.sp)
+                                    Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(16.dp))
+                                }
+                            }
+                            DropdownMenu(expanded = showScaleMenu, onDismissRequest = { showScaleMenu = false }) {
+                                scaleOptions.forEach { (v, lbl) ->
+                                    DropdownMenuItem(text = { Text(lbl) }, onClick = { scale = v; showScaleMenu = false })
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = mode == 1) { washout = !washout }) {
+                            Checkbox(checked = washout, onCheckedChange = { washout = it }, enabled = mode == 1)
+                            Text("Washout", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Text watermark
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { mode = 2 }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = mode == 2, onClick = { mode = 2 })
+                    Text("Text watermark", style = MaterialTheme.typography.bodyMedium)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 34.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it; mode = 2 },
+                            label = { Text("Text") },
+                            singleLine = true,
+                            enabled = mode == 2,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box {
+                            OutlinedButton(onClick = { mode = 2; showTextPresetMenu = true }) {
+                                Icon(Icons.Outlined.ArrowDropDown, "Presets")
+                            }
+                            DropdownMenu(expanded = showTextPresetMenu, onDismissRequest = { showTextPresetMenu = false }) {
+                                textPresets.forEach { p ->
+                                    DropdownMenuItem(text = { Text(p) }, onClick = { text = p; showTextPresetMenu = false })
+                                }
+                            }
+                        }
+                    }
+                    // Font + Size dropdowns
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.weight(1.3f)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth().border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)).clickable(enabled = mode == 2) { showFontMenu = true },
+                            ) {
+                                Row(Modifier.padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(fontFamily, fontFamily = resolveFontFamily(fontFamily), fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                                    Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(16.dp))
+                                }
+                            }
+                            DropdownMenu(expanded = showFontMenu, onDismissRequest = { showFontMenu = false }) {
+                                DocFontSpecs.take(18).forEach { spec ->
+                                    DropdownMenuItem(
+                                        text = { Text(spec.key, fontFamily = resolveFontFamily(spec.key)) },
+                                        onClick = { fontFamily = spec.key; showFontMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.weight(0.7f)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth().border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)).clickable(enabled = mode == 2) { showSizeMenu = true },
+                            ) {
+                                Row(Modifier.padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(sizeOptions.minByOrNull { kotlin.math.abs(it.first - scale) }?.second ?: "Auto", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(16.dp))
+                                }
+                            }
+                            DropdownMenu(expanded = showSizeMenu, onDismissRequest = { showSizeMenu = false }) {
+                                sizeOptions.forEach { (v, lbl) ->
+                                    DropdownMenuItem(text = { Text(lbl) }, onClick = { scale = v; showSizeMenu = false })
+                                }
+                            }
+                        }
+                    }
+                    // Color row + More Colors + Semitransparent
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        quickColors.forEach { c ->
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(c))
+                                    .border(if (colorArgb == c) 2.2.dp else 0.8.dp, if (colorArgb == c) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                    .clickable(enabled = mode == 2) { colorArgb = c },
+                            )
+                        }
+                        TextButton(onClick = { showFullColorPicker = true }, enabled = mode == 2) { Text("More...", fontSize = 11.sp) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = mode == 2) { semitransparent = !semitransparent }) {
+                        Checkbox(checked = semitransparent, onCheckedChange = { semitransparent = it }, enabled = mode == 2)
+                        Text("Semitransparent", fontSize = 12.sp)
+                    }
+                    if (semitransparent && mode == 2) {
+                        Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.04f..0.28f)
+                    }
+                    // Layout: Diagonal vs Horizontal
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Layout:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = mode == 2) { isDiagonal = true }) {
+                            RadioButton(selected = isDiagonal, onClick = { isDiagonal = true }, enabled = mode == 2)
+                            Text("Diagonal", fontSize = 12.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = mode == 2) { isDiagonal = false }) {
+                            RadioButton(selected = !isDiagonal, onClick = { isDiagonal = false }, enabled = mode == 2)
+                            Text("Horizontal", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    OutlinedButton(onClick = { applyNow() }) { Text("Apply") }
+                    Button(onClick = { applyNow(); onDismiss() }) { Text("OK") }
+                }
+            }
+        }
+    }
 }
 
 @Composable

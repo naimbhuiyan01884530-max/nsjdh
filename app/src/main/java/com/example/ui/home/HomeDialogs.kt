@@ -186,49 +186,30 @@ fun TemplatesDialog(
 
                 HorizontalDivider()
 
-                // Template Cards
-                TemplateKind.entries.chunked(2).forEach { pair ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { kind ->
-                            val isSel = selectedTemplate == kind
-                            val icon = when (kind) {
-                                TemplateKind.BLANK -> Icons.Outlined.Description
-                                TemplateKind.LETTER -> Icons.Outlined.Email
-                                TemplateKind.RESUME -> Icons.Outlined.WorkOutline
-                                TemplateKind.MEETING_NOTES -> Icons.Outlined.Groups
-                                TemplateKind.REPORT -> Icons.Outlined.Article
-                                TemplateKind.INVOICE -> Icons.Outlined.ReceiptLong
-                                TemplateKind.ESSAY -> Icons.Outlined.School
-                                TemplateKind.CHECKLIST -> Icons.Outlined.CheckBox
-                                TemplateKind.CONTRACT -> Icons.Outlined.Gavel
-                                TemplateKind.LESSON_PLAN -> Icons.Outlined.MenuBook
-                                TemplateKind.RESEARCH_PAPER -> Icons.Outlined.Science
-                                TemplateKind.CERTIFICATE -> Icons.Outlined.WorkspacePremium
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { selectedTemplate = kind },
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        icon,
-                                        kind.title,
-                                        tint = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    Text(kind.title, style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                // Blank Page card only
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Description,
+                            TemplateKind.BLANK.title,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            TemplateKind.BLANK.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
                     }
                 }
             }

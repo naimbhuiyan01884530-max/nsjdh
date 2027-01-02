@@ -222,7 +222,27 @@ object PdfExportEngine {
             }
             drawPageBorder(c, pageW.toFloat(), pageH.toFloat(), pSetup.pageBorderStyle, pSetup.pageBorderColorArgb, pSetup.pageBorderWidthPt)
 
-            if (pSetup.watermarkText.isNotBlank()) {
+            val wmImg = pSetup.watermarkImageFileName
+            if (wmImg != null) {
+                val bmp = ImageHelper.loadBitmapSyncForPdf(context, wmImg, reqMaxPx = 900)
+                if (bmp != null) {
+                    val targetW = (pageW * 0.55f * pSetup.watermarkScale).coerceIn(pageW * 0.2f, pageW * 0.92f)
+                    val targetH = targetW * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
+                    val dst = RectF(
+                        (pageW - targetW) / 2f,
+                        (pageH - targetH) / 2f,
+                        (pageW + targetW) / 2f,
+                        (pageH + targetH) / 2f,
+                    )
+                    val ip = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = ((if (pSetup.watermarkWashout) 0.18f else 0.55f) * 255).toInt()
+                    }
+                    c.save()
+                    c.rotate(pSetup.watermarkAngleDeg, pageW / 2f, pageH / 2f)
+                    c.drawBitmap(bmp, null, dst, ip)
+                    c.restore()
+                }
+            } else if (pSetup.watermarkText.isNotBlank()) {
                 val alpha = (pSetup.watermarkOpacity.coerceIn(0.03f, 0.55f) * 255).toInt()
                 val baseCol = pSetup.watermarkColorArgb
                 val wmCol = if (pDark && baseCol == 0xFF2B579A.toInt()) Color.argb(alpha, 255, 255, 255)
@@ -266,18 +286,19 @@ object PdfExportEngine {
                     c.drawText(ftrText, ftrX, fy, fp)
                 }
                 if (pSetup.showPageNumbers) {
-                    val totalDisplay = maxOf(totalPages, pNum)
-                    val label = when (pSetup.pageNumberFormat) {
-                        PageNumberFormat.SIMPLE -> "$pNum"
-                        PageNumberFormat.PAGE_OF_N -> "$pNum / $totalDisplay"
-                        PageNumberFormat.ROMAN -> toRoman(pNum).lowercase()
-                    }
+                    val label = com.example.data.model.formatPageNumberLabel(
+                        pageNum1Based = pNum,
+                        totalPages = maxOf(totalPages, pNum),
+                        format = pSetup.pageNumberFormat,
+                        startAt = pSetup.pageNumberStartAt,
+                    )
                     val pgX = when (pSetup.pageNumberAlign) {
                         com.example.data.model.PageNumberAlign.LEFT -> effLeft
                         com.example.data.model.PageNumberAlign.CENTER -> (pageW - fp.measureText(label)) / 2f
                         com.example.data.model.PageNumberAlign.RIGHT -> pageW - effRight - fp.measureText(label)
                     }
-                    c.drawText(label, pgX, fy, fp)
+                    val py = if (pSetup.pageNumberInHeader) (mTop + PageLayoutSpec.HEADER_RESERVE_PT - 9f).coerceAtLeast(14f) else fy
+                    c.drawText(label, pgX, py, fp)
                 }
             }
         }
@@ -552,19 +573,27 @@ object PdfExportEngine {
                     val cols = block.rows.maxOfOrNull { it.size } ?: 1
                     val cw = currentColW / cols
                     val pad = 5f
+                    val tblTheme = com.example.data.util.TableStylePalette.of(block.stylePreset)
+                    val effBorder = com.example.data.util.TableStylePalette.effectiveBorderStyle(block)
                     val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color.parseColor("#374151") else Color.parseColor("#B0B9C6")
+                        color = if (effBorder == TableBorderStyle.OUTER_BOX) Color.parseColor("#374151") else tblTheme.borderArgb
                         style = Paint.Style.STROKE
                         strokeWidth = block.borderWidthPt.coerceIn(0.3f, 5f)
                     }
+                    val heavyRule = Paint(border).apply {
+                        strokeWidth = (block.borderWidthPt * 1.8f).coerceIn(1.2f, 3.2f)
+                    }
                     block.rows.forEachIndexed { rIdx, row ->
                         val isHdr = block.hasHeaderRow && rIdx == 0
+                        val isTotal = block.hasTotalRow && rIdx == block.rows.lastIndex && rIdx > 0
+                        val isFirstColBold = block.highlightFirstCol
                         val layouts = row.mapIndexed { cIdx, cell ->
                             val disp = TableFormulaEngine.evaluateCell(block, rIdx, cIdx)
+                            val useBold = cell.bold || isHdr || isTotal || (isFirstColBold && cIdx == 0)
                             val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                                 textSize = 10f
-                                color = cell.textColorArgb ?: if (isHdr && (block.stylePreset == TableStylePreset.BLUE_HEADER || block.stylePreset == TableStylePreset.DARK_SLATE)) Color.WHITE else defaultInk
-                                typeface = if (cell.bold || isHdr) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.SANS_SERIF
+                                color = cell.textColorArgb ?: if (isHdr && tblTheme.isDarkHeader) Color.WHITE else defaultInk
+                                typeface = if (useBold) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.SANS_SERIF
                             }
                             val align = when (cell.align) {
                                 DocAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
@@ -578,23 +607,23 @@ object PdfExportEngine {
                         val rh = maxOf((layouts.maxOfOrNull { it.height } ?: 14) + pad * 2f, block.rowHeightDp)
                         if (y + rh > bottomLimit && y > topLimit + 4f) startPdfPage()
                         layouts.forEachIndexed { cIdx, sl ->
-                            val cell = row[cIdx]
                             val left = currentPageLeft + cIdx * cw
                             val rect = RectF(left, y, left + cw, y + rh)
-                            val bg = cell.bgColorArgb ?: when {
-                                isHdr && block.stylePreset == TableStylePreset.BLUE_HEADER -> Color.parseColor("#2B579A")
-                                isHdr && block.stylePreset == TableStylePreset.DARK_SLATE -> Color.parseColor("#253042")
-                                block.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1 -> Color.parseColor("#EEF2F7")
-                                else -> null
-                            }
+                            val bg = com.example.data.util.TableStylePalette.cellBackgroundArgb(block, rIdx, cIdx)
                             if (bg != null) canvas.drawRect(rect, Paint().apply { color = bg })
-                            when (block.borderStyle) {
+                            when (effBorder) {
                                 TableBorderStyle.NONE -> Unit
                                 TableBorderStyle.HORIZONTAL -> {
                                     canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, border)
                                 }
                                 TableBorderStyle.MINIMAL -> {
                                     if (isHdr) canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, border)
+                                }
+                                TableBorderStyle.BOOKTABS -> {
+                                    if (rIdx == 0) canvas.drawLine(rect.left, rect.top, rect.right, rect.top, heavyRule)
+                                    if (isHdr) canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, border)
+                                    if (isTotal) canvas.drawLine(rect.left, rect.top, rect.right, rect.top, border)
+                                    if (rIdx == block.rows.lastIndex) canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, heavyRule)
                                 }
                                 TableBorderStyle.OUTER_BOX -> {
                                     if (rIdx == 0) canvas.drawLine(rect.left, rect.top, rect.right, rect.top, border)
@@ -603,6 +632,9 @@ object PdfExportEngine {
                                     if (cIdx == row.lastIndex) canvas.drawLine(rect.right, rect.top, rect.right, rect.bottom, border)
                                 }
                                 TableBorderStyle.FULL_GRID -> canvas.drawRect(rect, border)
+                            }
+                            if (isTotal && effBorder != TableBorderStyle.NONE && effBorder != TableBorderStyle.BOOKTABS) {
+                                canvas.drawLine(rect.left, rect.top, rect.right, rect.top, heavyRule)
                             }
                             canvas.save(); canvas.translate(left + pad, y + pad); sl.draw(canvas); canvas.restore()
                         }

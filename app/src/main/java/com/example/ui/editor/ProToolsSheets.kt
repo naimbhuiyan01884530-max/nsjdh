@@ -231,105 +231,10 @@ fun CustomMarginsBorderDialog(
     onApply: (PageSetup) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var top by remember { mutableFloatStateOf(pageSetup.effTopPt()) }
-    var bottom by remember { mutableFloatStateOf(pageSetup.effBottomPt()) }
-    var left by remember { mutableFloatStateOf(pageSetup.effLeftPt()) }
-    var right by remember { mutableFloatStateOf(pageSetup.effRightPt()) }
-    var borderStyle by remember { mutableStateOf(pageSetup.pageBorderStyle) }
-    var borderColor by remember { mutableIntStateOf(pageSetup.pageBorderColorArgb) }
-    var borderWidth by remember { mutableFloatStateOf(pageSetup.pageBorderWidthPt) }
-    var columns by remember { mutableIntStateOf(pageSetup.columns) }
-    var stationery by remember { mutableStateOf(pageSetup.stationery) }
-    var lineNums by remember { mutableStateOf(pageSetup.showLineNumbers) }
-    var diffFirst by remember { mutableStateOf(pageSetup.differentFirstPage) }
-    var grid by remember { mutableStateOf(pageSetup.showGridlines) }
-    var numFmt by remember { mutableStateOf(pageSetup.pageNumberFormat) }
-    var wmOpacity by remember { mutableFloatStateOf(pageSetup.watermarkOpacity) }
-    var wmAngle by remember { mutableFloatStateOf(pageSetup.watermarkAngleDeg) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Margins, Border & Paper") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Margins (pt): T ${top.toInt()}  B ${bottom.toInt()}  L ${left.toInt()}  R ${right.toInt()}", style = MaterialTheme.typography.labelMedium)
-                Slider(value = top, onValueChange = { top = it }, valueRange = 18f..120f)
-                Slider(value = bottom, onValueChange = { bottom = it }, valueRange = 18f..120f)
-                Slider(value = left, onValueChange = { left = it }, valueRange = 18f..120f)
-                Slider(value = right, onValueChange = { right = it }, valueRange = 18f..120f)
-
-                Text("Page Border", style = MaterialTheme.typography.labelMedium)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PageBorderStyle.entries.forEach { bs ->
-                        FilterChip(selected = borderStyle == bs, onClick = { borderStyle = bs }, label = { Text(bs.label, fontSize = 11.sp) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0xFF2B579A.toInt(), 0xFF1F242D.toInt(), 0xFF9E3B3B.toInt(), 0xFF2E6B47.toInt(), 0xFF7B6347.toInt()).forEach { c ->
-                        Box(
-                            modifier = Modifier.size(26.dp).clip(CircleShape).background(Color(c))
-                                .border(if (borderColor == c) 2.5.dp else 1.dp, if (borderColor == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                                .clickable { borderColor = c },
-                        )
-                    }
-                }
-                Slider(value = borderWidth, onValueChange = { borderWidth = it }, valueRange = 0.8f..4f)
-
-                Text("Columns", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 2, 3).forEach { col ->
-                        FilterChip(selected = columns == col, onClick = { columns = col }, label = { Text("$col Col") })
-                    }
-                }
-
-                Text("Stationery Paper", style = MaterialTheme.typography.labelMedium)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StationeryStyle.entries.forEach { st ->
-                        FilterChip(selected = stationery == st, onClick = { stationery = st }, label = { Text(st.label, fontSize = 11.sp) })
-                    }
-                }
-
-                Text("Page # Format", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PageNumberFormat.entries.forEach { fmt ->
-                        FilterChip(selected = numFmt == fmt, onClick = { numFmt = fmt }, label = { Text(fmt.label, fontSize = 11.sp) })
-                    }
-                }
-
-                Text("Watermark Opacity ${(wmOpacity * 100).toInt()}%  •  Angle ${wmAngle.toInt()}°", style = MaterialTheme.typography.labelSmall)
-                Slider(value = wmOpacity, onValueChange = { wmOpacity = it }, valueRange = 0.03f..0.3f)
-                Slider(value = wmAngle, onValueChange = { wmAngle = it }, valueRange = -60f..60f)
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Line Numbers", style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = lineNums, onCheckedChange = { lineNums = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Gridlines", style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = grid, onCheckedChange = { grid = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Different First Page H/F", style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = diffFirst, onCheckedChange = { diffFirst = it })
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                onApply(
-                    pageSetup.copy(
-                        useCustomMargins = true,
-                        marginTopPt = top, marginBottomPt = bottom, marginLeftPt = left, marginRightPt = right,
-                        pageBorderStyle = borderStyle, pageBorderColorArgb = borderColor, pageBorderWidthPt = borderWidth,
-                        columns = columns, stationery = stationery, showLineNumbers = lineNums,
-                        differentFirstPage = diffFirst, showGridlines = grid, pageNumberFormat = numFmt,
-                        watermarkOpacity = wmOpacity, watermarkAngleDeg = wmAngle,
-                    )
-                )
-                onDismiss()
-            }) { Text("Apply") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    MsWordPageSetupDialog(
+        pageSetup = pageSetup,
+        onApply = onApply,
+        onDismiss = onDismiss,
     )
 }
 

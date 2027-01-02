@@ -1,6 +1,12 @@
 package com.example.ui.editor
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -160,6 +166,7 @@ fun ParagraphBlockItem(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val focusRequester = remember(block.id) { FocusRequester() }
+    val caretAlpha = rememberSmoothCaretAlpha(isActive && !block.locked && !readOnlyDoc)
 
     val annotated = remember(block.text, block.spans, block.defaultFontFamily, matches, activeMatch, primary) {
         RichTextHelper.buildAnnotatedString(block, matches, activeMatch, primary)
@@ -168,14 +175,25 @@ fun ParagraphBlockItem(
     var tfv by remember(block.id) {
         mutableStateOf(TextFieldValue(annotatedString = annotated, selection = TextRange(block.text.length)))
     }
+    var lastLocalText by remember(block.id) { mutableStateOf(block.text) }
+    var lastKnownSpans by remember(block.id) { mutableStateOf(block.spans) }
 
-    LaunchedEffect(annotated, block.text) {
-        if (tfv.text != block.text || tfv.annotatedString.spanStyles != annotated.spanStyles) {
+    LaunchedEffect(block.text, block.spans, matches, activeMatch) {
+        val textChangedExternally = block.text != lastLocalText
+        val spansChangedExternally = block.spans != lastKnownSpans
+        if (textChangedExternally || spansChangedExternally) {
             val safeSel = TextRange(
                 tfv.selection.start.coerceIn(0, block.text.length),
                 tfv.selection.end.coerceIn(0, block.text.length),
             )
-            tfv = tfv.copy(annotatedString = annotated, selection = safeSel)
+            val preserveComposition = if (!textChangedExternally) tfv.composition else null
+            tfv = tfv.copy(
+                annotatedString = annotated,
+                selection = safeSel,
+                composition = preserveComposition,
+            )
+            lastLocalText = block.text
+            lastKnownSpans = block.spans
         }
     }
 
@@ -350,14 +368,21 @@ fun ParagraphBlockItem(
             FlowRow(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onFocused(TextRange(block.text.length)) },
+                    .noRippleClickable { onFocused(TextRange(block.text.length)) },
                 itemVerticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 inlineSegs.forEach { seg ->
                     when (seg) {
                         is com.example.data.util.InlineMathSegment.Plain -> {
-                            Text(text = seg.text, style = textStyle)
+                            val subStart = block.text.indexOf(seg.text).coerceAtLeast(0)
+                            val subEnd = (subStart + seg.text.length).coerceAtMost(annotated.length)
+                            val styledSeg = if (subEnd > subStart && subStart < annotated.length) {
+                                annotated.subSequence(subStart, subEnd)
+                            } else {
+                                androidx.compose.ui.text.AnnotatedString(seg.text)
+                            }
+                            Text(text = styledSeg, style = textStyle)
                         }
                         is com.example.data.util.InlineMathSegment.MathExpr -> {
                             MathEquationView(
@@ -378,25 +403,27 @@ fun ParagraphBlockItem(
                 value = tfv,
                 onValueChange = { updated ->
                     val textChanged = updated.text != tfv.text
-                    tfv = if (textChanged) {
-                        updated.copy(
+                    if (textChanged) {
+                        val nextSpans = RichTextHelper.adjustSpansForTextEdit(lastLocalText, updated.text, block.spans)
+                        lastLocalText = updated.text
+                        lastKnownSpans = nextSpans
+                        tfv = updated.copy(
                             annotatedString = RichTextHelper.buildAnnotatedString(
-                                block.copy(
-                                    text = updated.text,
-                                    spans = RichTextHelper.adjustSpansForTextEdit(block.text, updated.text, block.spans),
-                                ),
+                                block.copy(text = updated.text, spans = nextSpans),
                                 matches,
                                 activeMatch,
                                 primary,
                             )
                         )
-                    } else updated
-                    if (textChanged) onTextChange(updated.text, updated.selection)
-                    else onFocused(updated.selection)
+                        onTextChange(updated.text, updated.selection)
+                    } else {
+                        tfv = tfv.copy(selection = updated.selection, composition = updated.composition)
+                        onFocused(updated.selection)
+                    }
                 },
                 textStyle = textStyle,
                 readOnly = block.locked || readOnlyDoc,
-                cursorBrush = SolidColor(if (block.locked || readOnlyDoc) Color.Transparent else primary),
+                cursorBrush = SolidColor(if (block.locked || readOnlyDoc) Color.Transparent else primary.copy(alpha = caretAlpha)),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier
                     .weight(1f)
@@ -481,14 +508,25 @@ fun ParagraphSliceItem(
         val initSel = requestedGlobalCursor?.let { (it - safeStart).coerceIn(0, sliceText.length) } ?: sliceText.length
         mutableStateOf(TextFieldValue(annotatedString = annotated, selection = TextRange(initSel)))
     }
+    val caretAlpha = rememberSmoothCaretAlpha(isActive && !block.locked)
+    var lastLocalSliceText by remember(block.id, slice.isFirstSlice, slice.blockIndex) { mutableStateOf(sliceText) }
+    var lastKnownSliceSpans by remember(block.id, slice.isFirstSlice, slice.blockIndex) { mutableStateOf(block.spans) }
 
-    LaunchedEffect(annotated, sliceText) {
-        if (tfv.text != sliceText || tfv.annotatedString.spanStyles != annotated.spanStyles) {
+    LaunchedEffect(sliceText, block.spans, matches, activeMatch) {
+        val textChangedExternally = sliceText != lastLocalSliceText
+        val spansChangedExternally = block.spans != lastKnownSliceSpans
+        if (textChangedExternally || spansChangedExternally) {
             val safeSel = TextRange(
                 tfv.selection.start.coerceIn(0, sliceText.length),
                 tfv.selection.end.coerceIn(0, sliceText.length),
             )
-            tfv = tfv.copy(annotatedString = annotated, selection = safeSel)
+            tfv = tfv.copy(
+                annotatedString = annotated,
+                selection = safeSel,
+                composition = if (!textChangedExternally) tfv.composition else null,
+            )
+            lastLocalSliceText = sliceText
+            lastKnownSliceSpans = block.spans
         }
     }
 
@@ -652,16 +690,18 @@ fun ParagraphSliceItem(
             value = tfv,
             onValueChange = { updated ->
                 val textChanged = updated.text != tfv.text
-                tfv = updated
                 if (textChanged) {
+                    lastLocalSliceText = updated.text
+                    tfv = updated
                     onSliceTextChange(updated.text, updated.selection)
                 } else {
+                    tfv = tfv.copy(selection = updated.selection, composition = updated.composition)
                     onFocused(TextRange(safeStart + updated.selection.start, safeStart + updated.selection.end))
                 }
             },
             textStyle = textStyle,
             readOnly = block.locked,
-            cursorBrush = SolidColor(if (block.locked) Color.Transparent else primary),
+            cursorBrush = SolidColor(if (block.locked) Color.Transparent else primary.copy(alpha = caretAlpha)),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
                 .weight(1f)
@@ -732,7 +772,7 @@ fun TableBlockItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
-            .clickable(onClick = onSelect),
+            .noRippleClickable(onClick = onSelect),
     ) {
         if (isActive) {
             Row(
@@ -776,54 +816,85 @@ fun TableBlockItem(
             }
         }
 
+        val tblTheme = remember(block.stylePreset) { com.example.data.util.TableStylePalette.of(block.stylePreset) }
+        val effBorder = remember(block.stylePreset, block.borderStyle) { com.example.data.util.TableStylePalette.effectiveBorderStyle(block) }
+        val outerBorderColor = when {
+            isActive -> primary
+            effBorder == TableBorderStyle.NONE -> Color.Transparent
+            effBorder == TableBorderStyle.OUTER_BOX -> Color(0xFF374151)
+            effBorder == TableBorderStyle.HORIZONTAL || effBorder == TableBorderStyle.MINIMAL || effBorder == TableBorderStyle.BOOKTABS -> Color.Transparent
+            else -> Color(tblTheme.borderArgb)
+        }
+        val outerBorderWidth = if (isActive) 1.1.dp else if (effBorder == TableBorderStyle.OUTER_BOX) block.borderWidthPt.coerceIn(0.6f, 3.0f).dp else 0.75.dp
+        val ruleColor = if (effBorder == TableBorderStyle.OUTER_BOX) Color(0xFF374151) else Color(tblTheme.borderArgb)
+        val collapsedBorderWidth = block.borderWidthPt.coerceIn(0.4f, 2.5f).dp
+        val heavyRuleWidth = (block.borderWidthPt * 1.85f).coerceIn(1.2f, 3.4f).dp
+        val tableShape = remember { RoundedCornerShape(4.dp) }
+        val isLastRowIdx = block.rows.lastIndex
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .border(0.75.dp, if (isActive) primary else borderColor, RoundedCornerShape(4.dp))
-                .clip(RoundedCornerShape(4.dp)),
+                .border(outerBorderWidth, outerBorderColor, tableShape)
+                .clip(tableShape),
         ) {
             block.rows.forEachIndexed { rIdx, row ->
                 val isHdr = block.hasHeaderRow && rIdx == 0
-                val isDarkHdr = isHdr && (block.stylePreset == TableStylePreset.BLUE_HEADER || block.stylePreset == TableStylePreset.DARK_SLATE)
-                val rowBg = when {
-                    isHdr && block.stylePreset == TableStylePreset.BLUE_HEADER -> primary
-                    isHdr && block.stylePreset == TableStylePreset.DARK_SLATE -> Color(0xFF283242)
-                    block.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1 -> primary.copy(alpha = 0.06f)
-                    isHdr && block.stylePreset == TableStylePreset.CLASSIC -> primary.copy(alpha = 0.1f)
-                    else -> Color.Transparent
-                }
-                val cellTextColor = if (isDarkHdr) Color.White else inkColor
+                val isTotal = block.hasTotalRow && rIdx == isLastRowIdx && rIdx > 0
+                val isDarkHdr = isHdr && tblTheme.isDarkHeader
+                val rowBaseTextColor = if (isDarkHdr) Color.White else inkColor
 
-                Row(modifier = Modifier.background(rowBg)) {
+                Row {
                     for (cIdx in 0 until colCount) {
                         val cell = row.getOrNull(cIdx) ?: continue
-                        val showFullBorder = block.stylePreset != TableStylePreset.MINIMAL &&
-                            block.borderStyle == TableBorderStyle.FULL_GRID
-                        val cellBorderColor = if (block.borderStyle == TableBorderStyle.OUTER_BOX) Color(0xFF374151) else borderColor.copy(alpha = 0.7f)
-                        val cellBorderWidth = block.borderWidthPt.coerceIn(0.3f, 5f).dp
-                        val cellBg = cell.bgColorArgb?.let { Color(it) } ?: Color.Transparent
+                        val cellBgArgb = com.example.data.util.TableStylePalette.cellBackgroundArgb(block, rIdx, cIdx)
+                        val cellBg = if (cellBgArgb != null) Color(cellBgArgb) else Color.Transparent
                         val isCellFocused = focusedCell == (rIdx to cIdx)
-                        val displayText = if (!isCellFocused && cell.text.trim().startsWith("=")) {
+                        val startsFormula = cell.text.trim().startsWith("=")
+                        val displayText = if (!isCellFocused && startsFormula) {
                             TableFormulaEngine.evaluateCell(block, rIdx, cIdx)
                         } else cell.text
-                        val effectiveCellInk = cell.textColorArgb?.let { Color(it) } ?: cellTextColor
+                        val effectiveCellInk = cell.textColorArgb?.let { Color(it) } ?: rowBaseTextColor
                         val cellAlign = when (cell.align) {
                             DocAlign.CENTER -> TextAlign.Center
                             DocAlign.RIGHT -> TextAlign.End
                             else -> TextAlign.Start
                         }
+                        val useBold = cell.bold || isHdr || isTotal || (block.highlightFirstCol && cIdx == 0) || startsFormula
+                        val cellW = if (cell.colSpan > 1) cellWidth * cell.colSpan else cellWidth
 
                         Box(
                             modifier = Modifier
-                                .width(cellWidth)
+                                .width(cellW)
                                 .let { if (block.rowHeightDp > 0f) it.height(block.rowHeightDp.dp) else it }
                                 .background(cellBg)
-                                .let {
-                                    when {
-                                        showFullBorder -> it.border(cellBorderWidth, cellBorderColor)
-                                        block.borderStyle == TableBorderStyle.HORIZONTAL -> it.padding(bottom = cellBorderWidth)
-                                        else -> it.padding(bottom = 0.5.dp)
+                                .drawBehind {
+                                    // Single collapsed shared gridlines — never double-thick gutters that clip text
+                                    val sw = collapsedBorderWidth.toPx()
+                                    val hw = heavyRuleWidth.toPx()
+                                    when (effBorder) {
+                                        TableBorderStyle.FULL_GRID -> {
+                                            if (cIdx > 0) drawLine(ruleColor, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = sw)
+                                            if (rIdx > 0) drawLine(ruleColor, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = sw)
+                                        }
+                                        TableBorderStyle.HORIZONTAL -> {
+                                            if (rIdx > 0) drawLine(ruleColor, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = sw)
+                                            if (rIdx == isLastRowIdx) drawLine(ruleColor, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = sw)
+                                        }
+                                        TableBorderStyle.MINIMAL -> {
+                                            if (isHdr) drawLine(ruleColor, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = sw)
+                                            else if (rIdx > 0) drawLine(ruleColor.copy(alpha = 0.25f), Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 0.5.dp.toPx())
+                                        }
+                                        TableBorderStyle.BOOKTABS -> {
+                                            if (rIdx == 0) drawLine(ruleColor, Offset(0f, hw / 2f), Offset(size.width, hw / 2f), strokeWidth = hw)
+                                            if (isHdr) drawLine(ruleColor, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = sw)
+                                            if (rIdx == isLastRowIdx) drawLine(ruleColor, Offset(0f, size.height - hw / 2f), Offset(size.width, size.height - hw / 2f), strokeWidth = hw)
+                                        }
+                                        TableBorderStyle.OUTER_BOX, TableBorderStyle.NONE -> Unit
+                                    }
+                                    if (isTotal && effBorder != TableBorderStyle.NONE) {
+                                        drawLine(ruleColor, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = hw)
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
@@ -833,8 +904,8 @@ fun TableBlockItem(
                                 onValueChange = { onCellChange(rIdx, cIdx, it) },
                                 textStyle = TextStyle(
                                     fontSize = (12.5f * zoomScale).sp,
-                                    color = if (!isCellFocused && cell.text.trim().startsWith("=")) primary else effectiveCellInk,
-                                    fontWeight = if (cell.bold || isHdr || cell.text.trim().startsWith("=")) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (!isCellFocused && startsFormula) (if (isDarkHdr) Color.White else primary) else effectiveCellInk,
+                                    fontWeight = if (useBold) FontWeight.SemiBold else FontWeight.Normal,
                                     textAlign = cellAlign,
                                 ),
                                 cursorBrush = SolidColor(effectiveCellInk),
@@ -919,7 +990,7 @@ fun ImageBlockItem(
                 val finalW = (finalH * aspect).coerceAtLeast(24.dp)
 
                 val frameMod = Modifier
-                    .clickable(onClick = onSelect)
+                    .noRippleClickable(onClick = onSelect)
                     .let { mod ->
                         when (block.frameStyle) {
                             ImageFrameStyle.POLAROID -> mod
@@ -978,7 +1049,7 @@ fun ImageBlockItem(
                     .clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .let { if (isActive) it.border(2.dp, primary, RoundedCornerShape(8.dp)) else it }
-                    .clickable(onClick = onSelect),
+                    .noRippleClickable(onClick = onSelect),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Image", style = MaterialTheme.typography.bodySmall, color = mutedInkColor)
@@ -1005,7 +1076,7 @@ fun DividerBlockItem(
     onDelete: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().noRippleClickable(onClick = onSelect).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (block.style == DividerStyle.DASHED) {
@@ -1035,7 +1106,7 @@ fun PageBreakBlockItem(
     onDelete: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth().noRippleClickable(onClick = onSelect).padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(modifier = Modifier.weight(1f).height(1.dp)) {
@@ -1052,3 +1123,14 @@ fun PageBreakBlockItem(
         }
     }
 }
+
+@Composable
+private fun rememberSmoothCaretAlpha(enabled: Boolean): Float = 1f
+
+@Composable
+internal fun Modifier.noRippleClickable(onClick: () -> Unit): Modifier =
+    this.clickable(
+        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+        indication = null,
+        onClick = onClick,
+    )

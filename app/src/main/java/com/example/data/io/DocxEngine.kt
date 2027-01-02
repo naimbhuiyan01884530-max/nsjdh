@@ -413,7 +413,7 @@ object DocxEngine {
         if (hasEvenFtr) append("""<w:footerReference w:type="even" r:id="rIdFtr2"/>""")
         val orientAttr = if (setup.orientation == PageOrientation.LANDSCAPE) """ w:orient="landscape"""" else ""
         append("""<w:pgSz w:w="${wPt * 20}" w:h="${hPt * 20}"$orientAttr/>""")
-        append("""<w:pgMar w:top="${(setup.effTopPt() * 20).toInt()}" w:right="${(setup.effRightPt() * 20).toInt()}" w:bottom="${(setup.effBottomPt() * 20).toInt()}" w:left="${(setup.effLeftPt() * 20).toInt()}" w:header="560" w:footer="560" w:gutter="0"/>""")
+        append("""<w:pgMar w:top="${(setup.effTopPt() * 20).toInt()}" w:right="${(setup.effRightPt() * 20).toInt()}" w:bottom="${(setup.effBottomPt() * 20).toInt()}" w:left="${(setup.effLeftPt() * 20).toInt()}" w:header="560" w:footer="560" w:gutter="${(setup.gutterPt * 20).toInt()}"/>""")
         append("</w:sectPr>")
 
         append("</w:body></w:document>")
@@ -498,16 +498,20 @@ object DocxEngine {
     }
 
     private fun appendTableXml(sb: StringBuilder, tbl: DocBlock.Table) {
+        val tblTheme = com.example.data.util.TableStylePalette.of(tbl.stylePreset)
+        val effBorder = com.example.data.util.TableStylePalette.effectiveBorderStyle(tbl)
         sb.append("""<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>""")
-        val color = if (tbl.stylePreset == TableStylePreset.MINIMAL || tbl.borderStyle == TableBorderStyle.HORIZONTAL) "D1D5DB" else "9AA5B4"
+        val color = tblTheme.borderHex
         for (edge in listOf("top", "left", "bottom", "right", "insideH", "insideV")) {
-            val v = when (tbl.borderStyle) {
+            val v = when (effBorder) {
                 TableBorderStyle.NONE -> "none"
                 TableBorderStyle.OUTER_BOX -> if (edge.startsWith("inside")) "none" else "single"
                 TableBorderStyle.HORIZONTAL, TableBorderStyle.MINIMAL -> if (edge == "left" || edge == "right" || edge == "insideV") "none" else "single"
-                TableBorderStyle.FULL_GRID -> if (tbl.stylePreset == TableStylePreset.MINIMAL && (edge == "left" || edge == "right" || edge == "insideV")) "none" else "single"
+                TableBorderStyle.BOOKTABS -> if (edge == "top" || edge == "bottom") "single" else "none"
+                TableBorderStyle.FULL_GRID -> "single"
             }
-            sb.append("""<w:$edge w:val="$v" w:sz="4" w:space="0" w:color="$color"/>""")
+            val sz = if (effBorder == TableBorderStyle.BOOKTABS && (edge == "top" || edge == "bottom")) "12" else "4"
+            sb.append("""<w:$edge w:val="$v" w:sz="$sz" w:space="0" w:color="$color"/>""")
         }
         sb.append("</w:tblBorders></w:tblPr>")
 
@@ -517,27 +521,27 @@ object DocxEngine {
                 sb.append("<w:trPr><w:tblHeader/></w:trPr>")
             }
             val isHdr = tbl.hasHeaderRow && rIdx == 0
-            for (cell in row) {
+            val isTotal = tbl.hasTotalRow && rIdx == tbl.rows.lastIndex && rIdx > 0
+            row.forEachIndexed { cIdx, cell ->
                 sb.append("<w:tc><w:tcPr>")
                 if (cell.colSpan > 1) sb.append("""<w:gridSpan w:val="${cell.colSpan}"/>""")
-                val fill = when {
-                    cell.bgColorArgb != null -> hexRgb(cell.bgColorArgb)
-                    isHdr && tbl.stylePreset == TableStylePreset.BLUE_HEADER -> "2B579A"
-                    isHdr && tbl.stylePreset == TableStylePreset.DARK_SLATE -> "253042"
-                    tbl.stylePreset == TableStylePreset.STRIPED && rIdx % 2 == 1 -> "EEF2F7"
-                    else -> null
-                }
+                val fill = com.example.data.util.TableStylePalette.cellBackgroundHex(tbl, rIdx, cIdx)
                 if (fill != null) sb.append("""<w:shd w:val="clear" w:color="auto" w:fill="$fill"/>""")
+                if (effBorder == TableBorderStyle.BOOKTABS && isHdr) {
+                    sb.append("""<w:tcBorders><w:bottom w:val="single" w:sz="6" w:space="0" w:color="$color"/></w:tcBorders>""")
+                } else if (isTotal && effBorder != TableBorderStyle.NONE) {
+                    sb.append("""<w:tcBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="$color"/></w:tcBorders>""")
+                }
                 sb.append("</w:tcPr><w:p><w:pPr>")
                 val jc = when (cell.align) {
                     DocAlign.CENTER -> "center"; DocAlign.RIGHT -> "right"; DocAlign.JUSTIFY -> "both"; DocAlign.LEFT -> "left"
                 }
                 sb.append("""<w:jc w:val="$jc"/></w:pPr>""")
                 sb.append("<w:r><w:rPr>")
-                if (cell.bold || isHdr) sb.append("<w:b/>")
+                if (cell.bold || isHdr || isTotal || (tbl.highlightFirstCol && cIdx == 0)) sb.append("<w:b/>")
                 val tc = when {
                     cell.textColorArgb != null -> hexRgb(cell.textColorArgb)
-                    isHdr && (tbl.stylePreset == TableStylePreset.BLUE_HEADER || tbl.stylePreset == TableStylePreset.DARK_SLATE) -> "FFFFFF"
+                    isHdr && tblTheme.isDarkHeader -> "FFFFFF"
                     else -> null
                 }
                 if (tc != null) sb.append("""<w:color w:val="$tc"/>""")

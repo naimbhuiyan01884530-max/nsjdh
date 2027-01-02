@@ -102,6 +102,7 @@ data class EditorUiState(
     val activeBlockId: String? = null,
     val activeSelection: TextRange = TextRange.Zero,
     val activeStyle: InlineStyle = InlineStyle(),
+    val pendingTypingStyle: InlineStyle? = null,
     val activeParagraph: DocBlock.Paragraph? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -202,9 +203,11 @@ class EditorViewModel(
 
     private val undoStack = ArrayDeque<WordDocument>(40)
     private val redoStack = ArrayDeque<WordDocument>(40)
+    private val pieceTables = LinkedHashMap<String, com.example.data.util.PieceTableBuffer>(16, 0.75f, true)
     private var autoSaveJob: Job? = null
     private var autoRecoverJob: Job? = null
     private var statsJob: Job? = null
+    private var cursorPageJob: Job? = null
     private var pomodoroJob: Job? = null
     private var lastUndoPushMs = 0L
     private var lastOverlaySelectedAtMs = 0L
@@ -235,6 +238,12 @@ class EditorViewModel(
                     equationModeEnabled = prefs.equationModeEnabled,
                     lastSavedLabel = formatTime(loaded.updatedAt),
                 )
+            }
+            // Pre-warm StaticLayout line-metrics & pagination cache off main thread for instant scrolling & typing
+            viewModelScope.launch(Dispatchers.Default) {
+                runCatching {
+                    paginateBlocks(loaded.blocks, loaded.pageSetup, loaded.footnotes.size, getApplication())
+                }
             }
         }
     }
@@ -387,12 +396,26 @@ class EditorViewModel(
         val p = doc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph
         val painter = _uiState.value.formatPainterStyle
         if (painter != null && p != null && selection.start != selection.end) {
-            applySpanTransform { painter }
-            if (!_uiState.value.formatPainterLocked) {
-                _uiState.update { it.copy(formatPainterStyle = null) }
+            val newSpans = RichTextHelper.applySpanStyle(p.text.length, p.spans, selection) { painter }
+            updateDocument(forceUndo = true) { d ->
+                d.copy(blocks = d.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it })
+            }
+            val updatedP = _uiState.value.document.blocks.firstOrNull { it.id == p.id } as? DocBlock.Paragraph
+            _uiState.update {
+                it.copy(
+                    activeBlockId = blockId,
+                    activeSelection = selection,
+                    activeParagraph = updatedP,
+                    activeStyle = painter,
+                    pendingTypingStyle = null,
+                    formatPainterStyle = if (it.formatPainterLocked) it.formatPainterStyle else null,
+                )
             }
             return
         }
+        val prevSel = _uiState.value.activeSelection
+        val prevBlock = _uiState.value.activeBlockId
+        val cursorMoved = blockId != prevBlock || selection != prevSel
         val protectOverlaySelection = _uiState.value.selectedOverlayId != null &&
             (System.currentTimeMillis() - lastOverlaySelectedAtMs) < 900L
         val sug = if (p != null) buildMathSuggestion(blockId, p.text) else null
@@ -402,7 +425,11 @@ class EditorViewModel(
                 activeSelection = selection,
                 activeParagraph = p,
                 selectedOverlayId = if (protectOverlaySelection) it.selectedOverlayId else null,
-                activeStyle = if (p != null) RichTextHelper.effectiveStyleAt(p.spans, selection) else InlineStyle(),
+                activeStyle = if (p != null) {
+                    val base = RichTextHelper.effectiveStyleAt(p.spans, selection)
+                    if (!cursorMoved && it.pendingTypingStyle != null) it.pendingTypingStyle else base
+                } else InlineStyle(),
+                pendingTypingStyle = if (cursorMoved) null else it.pendingTypingStyle,
                 detectedMathSuggestion = sug,
             )
         }
@@ -464,7 +491,20 @@ class EditorViewModel(
             }
         }
 
-        val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newText, existing.spans)
+        var adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newText, existing.spans)
+        val pendingStyle = _uiState.value.pendingTypingStyle
+        if (pendingStyle != null && newText.length > existing.text.length) {
+            val addedRange = MathAutoDetector.findChangedRange(existing.text, newText)
+            if (addedRange != null && addedRange.last >= addedRange.first) {
+                val range = TextRange(
+                    addedRange.first.coerceIn(0, newText.length),
+                    (addedRange.last + 1).coerceIn(0, newText.length),
+                )
+                if (range.end > range.start) {
+                    adjustedSpans = RichTextHelper.applySpanStyle(newText.length, adjustedSpans, range) { pendingStyle }
+                }
+            }
+        }
         val currentDoc = _uiState.value.document
         pushUndoSnapshot(currentDoc, force = false)
         val updatedDoc = currentDoc.copy(
@@ -475,35 +515,25 @@ class EditorViewModel(
             }
         )
         val activeP = updatedDoc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph
-        var newCursorPage: Int? = null
-        var crossedPage = false
-        if (newText.length > 220 && newText.length > existing.text.length) {
-            val nextSlices = paginateBlocks(
-                blocks = updatedDoc.blocks,
-                setup = updatedDoc.pageSetup,
-                footnoteCount = updatedDoc.footnotes.size,
-                context = getApplication(),
-            )
-            val bIdx = updatedDoc.blocks.indexOfFirst { it.id == blockId }
-            newCursorPage = if (bIdx >= 0) findPageForParagraphCursor(nextSlices, blockId, bIdx, newSelection.end) else null
-            crossedPage = newCursorPage != null && newCursorPage != _uiState.value.activePdfPageIndex
-        }
-        val suggestion = buildMathSuggestion(blockId, newText)
+        syncPieceTable(blockId, existing.text, newText)
         _uiState.update {
             it.copy(
                 document = updatedDoc,
                 activeBlockId = blockId,
                 activeParagraph = activeP,
                 activeSelection = newSelection,
-                activeStyle = if (activeP != null) RichTextHelper.effectiveStyleAt(activeP.spans, newSelection) else InlineStyle(),
-                activePdfPageIndex = newCursorPage ?: it.activePdfPageIndex,
-                focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, newSelection.end) else it.focusSliceTarget,
-                scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else it.scrollToPageEvent,
-                detectedMathSuggestion = suggestion,
+                activeStyle = it.pendingTypingStyle ?: if (activeP != null) RichTextHelper.effectiveStyleAt(activeP.spans, newSelection) else InlineStyle(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
         }
+        scheduleBackgroundCursorPageAndMath(
+            doc = updatedDoc,
+            blockId = blockId,
+            text = newText,
+            cursorOffset = newSelection.end,
+            checkPageCross = newText.length > 220 && newText.length > existing.text.length,
+        )
         scheduleBackgroundStatsAndSave(updatedDoc)
     }
 
@@ -643,7 +673,20 @@ class EditorViewModel(
             }
         }
 
-        val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newFullText, existing.spans)
+        var adjustedSpans = RichTextHelper.adjustSpansForTextEdit(existing.text, newFullText, existing.spans)
+        val pendingStyle = _uiState.value.pendingTypingStyle
+        if (pendingStyle != null && newFullText.length > existing.text.length) {
+            val addedRange = MathAutoDetector.findChangedRange(existing.text, newFullText)
+            if (addedRange != null && addedRange.last >= addedRange.first) {
+                val range = TextRange(
+                    addedRange.first.coerceIn(0, newFullText.length),
+                    (addedRange.last + 1).coerceIn(0, newFullText.length),
+                )
+                if (range.end > range.start) {
+                    adjustedSpans = RichTextHelper.applySpanStyle(newFullText.length, adjustedSpans, range) { pendingStyle }
+                }
+            }
+        }
         val updatedDoc = doc.copy(
             blocks = doc.blocks.map { b ->
                 if (b.id == blockId && b is DocBlock.Paragraph) {
@@ -653,37 +696,74 @@ class EditorViewModel(
         )
         pushUndoSnapshot(doc, force = false)
         val activeP = updatedDoc.blocks.firstOrNull { it.id == blockId } as? DocBlock.Paragraph
-
-        val nextSlices = paginateBlocks(
-            blocks = updatedDoc.blocks,
-            setup = updatedDoc.pageSetup,
-            footnoteCount = updatedDoc.footnotes.size,
-            context = getApplication(),
-        )
-        val blockIdx = updatedDoc.blocks.indexOfFirst { it.id == blockId }
-        val newCursorPage = if (blockIdx >= 0) {
-            findPageForParagraphCursor(nextSlices, blockId, blockIdx, globalCursor)
-        } else null
-        val prevPage = _uiState.value.activePdfPageIndex
-        val crossedPage = newCursorPage != null && newCursorPage != prevPage
-        val suggestion = buildMathSuggestion(blockId, newFullText)
-
+        syncPieceTable(blockId, existing.text, newFullText)
         _uiState.update {
             it.copy(
                 document = updatedDoc,
                 activeBlockId = blockId,
                 activeParagraph = activeP,
                 activeSelection = globalSelection,
-                activeStyle = if (activeP != null) RichTextHelper.effectiveStyleAt(activeP.spans, globalSelection) else InlineStyle(),
-                activePdfPageIndex = newCursorPage ?: it.activePdfPageIndex,
-                focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, globalCursor) else it.focusSliceTarget,
-                scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else it.scrollToPageEvent,
-                detectedMathSuggestion = suggestion,
+                activeStyle = it.pendingTypingStyle ?: if (activeP != null) RichTextHelper.effectiveStyleAt(activeP.spans, globalSelection) else InlineStyle(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
         }
+        scheduleBackgroundCursorPageAndMath(
+            doc = updatedDoc,
+            blockId = blockId,
+            text = newFullText,
+            cursorOffset = globalCursor,
+            checkPageCross = true,
+        )
         scheduleBackgroundStatsAndSave(updatedDoc)
+    }
+
+    private fun syncPieceTable(blockId: String, oldText: String, newText: String) {
+        val buf = pieceTables.getOrPut(blockId) { com.example.data.util.PieceTableBuffer(oldText) }
+        buf.replaceDiff(newText)
+        if (pieceTables.size > 24) {
+            val oldest = pieceTables.entries.iterator().next().key
+            pieceTables.remove(oldest)
+        }
+    }
+
+    private fun scheduleBackgroundCursorPageAndMath(
+        doc: WordDocument,
+        blockId: String,
+        text: String,
+        cursorOffset: Int,
+        checkPageCross: Boolean,
+    ) {
+        cursorPageJob?.cancel()
+        cursorPageJob = viewModelScope.launch {
+            delay(85L)
+            val appCtx = getApplication<android.app.Application>()
+            val result = withContext(Dispatchers.Default) {
+                val sug = buildMathSuggestion(blockId, text)
+                val newPage = if (checkPageCross) {
+                    val nextSlices = paginateBlocks(
+                        blocks = doc.blocks,
+                        setup = doc.pageSetup,
+                        footnoteCount = doc.footnotes.size,
+                        context = appCtx,
+                    )
+                    val bIdx = doc.blocks.indexOfFirst { it.id == blockId }
+                    if (bIdx >= 0) findPageForParagraphCursor(nextSlices, blockId, bIdx, cursorOffset) else null
+                } else null
+                sug to newPage
+            }
+            val (sug, newCursorPage) = result
+            val prevPage = _uiState.value.activePdfPageIndex
+            val crossedPage = newCursorPage != null && newCursorPage != prevPage
+            _uiState.update { st ->
+                if (st.activeBlockId != blockId) st else st.copy(
+                    detectedMathSuggestion = sug,
+                    activePdfPageIndex = newCursorPage ?: st.activePdfPageIndex,
+                    focusSliceTarget = if (crossedPage) FocusSliceTarget(blockId, cursorOffset) else st.focusSliceTarget,
+                    scrollToPageEvent = if (crossedPage && newCursorPage != null) System.nanoTime() to newCursorPage else st.scrollToPageEvent,
+                )
+            }
+        }
     }
 
     fun consumeFocusRequest() { _uiState.update { it.copy(focusBlockId = null) } }
@@ -740,6 +820,16 @@ class EditorViewModel(
     }
 
     fun clearFormatting() {
+        val p = activeParagraphOrFirst() ?: return
+        val sel = _uiState.value.activeSelection
+        if (sel.start != sel.end) {
+            val newSpans = RichTextHelper.applySpanStyle(p.text.length, p.spans, sel) { InlineStyle() }
+            updateDocument(forceUndo = true) { doc ->
+                doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it })
+            }
+            _uiState.update { it.copy(activeStyle = InlineStyle(), pendingTypingStyle = null) }
+            return
+        }
         updateParagraph {
             it.copy(
                 spans = emptyList(),
@@ -754,6 +844,7 @@ class EditorViewModel(
                 dropCap = false,
             )
         }
+        _uiState.update { it.copy(activeStyle = InlineStyle(), pendingTypingStyle = null) }
     }
 
     fun transformCase(mode: String) {
@@ -775,7 +866,10 @@ class EditorViewModel(
             else -> sub
         }
         val newText = p.text.replaceRange(s, e, converted)
-        updateParagraph { it.copy(text = newText) }
+        val adjustedSpans = RichTextHelper.adjustSpansForTextEdit(p.text, newText, p.spans)
+        updateParagraph { it.copy(text = newText, spans = adjustedSpans) }
+        val nextSel = if (start != end) TextRange(s, (s + converted.length).coerceAtMost(newText.length)) else TextRange(newText.length)
+        _uiState.update { it.copy(activeSelection = nextSel) }
     }
 
     fun toggleFormatPainter(lock: Boolean = false) {
@@ -1562,11 +1656,16 @@ class EditorViewModel(
         }
     }
 
-    fun insertDrawingBitmap(bitmap: Bitmap, asOverlay: Boolean = false) {
+    fun insertDrawingBitmap(bitmap: Bitmap, asOverlay: Boolean = true) {
+        val targetPage = _uiState.value.activePdfPageIndex.coerceAtLeast(0)
         viewModelScope.launch {
             val fileName = ImageHelper.saveBitmapAsPng(getApplication(), bitmap, "draw")
-            if (asOverlay) addOverlay(kind = OverlayKind.IMAGE, fileName = fileName)
-            else insertBlockAfterActive(DocBlock.Image(fileName = fileName, widthFraction = 0.85f, isDrawing = true))
+            if (asOverlay) {
+                addOverlay(kind = OverlayKind.IMAGE, fileName = fileName, pageIndex = targetPage)
+            } else {
+                // Keep inline drawing compact so it stays on the current page instead of pushing to a new page
+                insertBlockAfterActive(DocBlock.Image(fileName = fileName, widthFraction = 0.62f, isDrawing = true))
+            }
         }
     }
 
@@ -2157,8 +2256,17 @@ class EditorViewModel(
         val sel = _uiState.value.activeSelection
         val start = minOf(sel.start, sel.end).coerceIn(0, p.text.length)
         val end = maxOf(sel.start, sel.end).coerceIn(start, p.text.length)
-        val updated = p.text.replaceRange(start, end, snippet)
-        onParagraphTextChange(p.id, updated, TextRange(start + snippet.length))
+        val needLeadSpace = start > 0 && !p.text[start - 1].isWhitespace() &&
+            snippet.firstOrNull()?.isLetterOrDigit() == true && p.text[start - 1].isLetterOrDigit()
+        val needTrailSpace = end < p.text.length && !p.text[end].isWhitespace() &&
+            snippet.lastOrNull()?.isLetterOrDigit() == true && p.text[end].isLetterOrDigit()
+        val padded = buildString {
+            if (needLeadSpace) append(' ')
+            append(snippet)
+            if (needTrailSpace) append(' ')
+        }
+        val updated = p.text.replaceRange(start, end, padded)
+        onParagraphTextChange(p.id, updated, TextRange(start + padded.length))
     }
 
     private fun insertBlockAfterActive(block: DocBlock) {
@@ -2167,21 +2275,25 @@ class EditorViewModel(
         val activeId = stateNow.activeBlockId
         val sel = stateNow.activeSelection
 
+        val pages = paginateBlocks(
+            blocks = docNow.blocks,
+            setup = docNow.pageSetup,
+            footnoteCount = docNow.footnotes.size,
+            context = getApplication(),
+        )
+        val viewedPageIdx = stateNow.activePdfPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        val viewedPageBlockIndices = pages.getOrNull(viewedPageIdx)?.blockIndices?.toSet().orEmpty()
+
         var targetIdx = if (activeId != null) docNow.blocks.indexOfFirst { it.id == activeId } else -1
         var splitCursor: Int? = null
-        if (targetIdx >= 0) {
+        // Always anchor to the currently visible page if the active cursor is null or on a different scrolled page
+        val activeOnViewedPage = targetIdx >= 0 && (viewedPageBlockIndices.isEmpty() || targetIdx in viewedPageBlockIndices)
+        if (activeOnViewedPage) {
             val tgt = docNow.blocks[targetIdx]
             if (tgt is DocBlock.Paragraph && tgt.text.isNotEmpty()) {
                 splitCursor = maxOf(sel.start, sel.end).coerceIn(0, tgt.text.length)
             }
         } else {
-            val pages = paginateBlocks(
-                blocks = docNow.blocks,
-                setup = docNow.pageSetup,
-                footnoteCount = docNow.footnotes.size,
-                context = getApplication(),
-            )
-            val viewedPageIdx = stateNow.activePdfPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
             val lastFrag = pages.getOrNull(viewedPageIdx)?.fragments?.lastOrNull()
             if (lastFrag != null) {
                 val fragBlockIdx = when (lastFrag) {
@@ -2618,7 +2730,16 @@ class EditorViewModel(
         emitStatus("Properties saved")
     }
 
-    fun updateWatermark(text: String, opacity: Float, angle: Float, colorArgb: Int, scale: Float) {
+    fun updateWatermark(
+        text: String,
+        opacity: Float,
+        angle: Float,
+        colorArgb: Int,
+        scale: Float,
+        fontFamily: String = _uiState.value.document.pageSetup.watermarkFontFamily,
+        imageFileName: String? = _uiState.value.document.pageSetup.watermarkImageFileName,
+        washout: Boolean = _uiState.value.document.pageSetup.watermarkWashout,
+    ) {
         updatePageSetup {
             it.copy(
                 watermarkText = text,
@@ -2626,6 +2747,9 @@ class EditorViewModel(
                 watermarkAngleDeg = angle,
                 watermarkColorArgb = colorArgb,
                 watermarkScale = scale,
+                watermarkFontFamily = fontFamily,
+                watermarkImageFileName = imageFileName,
+                watermarkWashout = washout,
             )
         }
         emitStatus("Watermark updated")
@@ -3417,15 +3541,36 @@ class EditorViewModel(
         }
     }
 
-    fun tableToggleZebra(blockId: String) {
-        updateDocument(forceUndo = true) { doc ->
-            doc.copy(blocks = doc.blocks.map { b ->
-                if (b.id == blockId && b is DocBlock.Table) {
-                    val next = if (b.stylePreset == TableStylePreset.STRIPED) TableStylePreset.CLASSIC else TableStylePreset.STRIPED
-                    b.copy(stylePreset = next)
-                } else b
-            })
-        }
+    fun tableToggleZebra(blockId: String) = updateTable(blockId) { b ->
+        b.copy(bandedRows = !(b.bandedRows || b.stylePreset == TableStylePreset.STRIPED), stylePreset = if (b.stylePreset == TableStylePreset.STRIPED) TableStylePreset.BLUE_HEADER else b.stylePreset)
+    }
+
+    fun setTableStyle(blockId: String, preset: TableStylePreset) = updateTable(blockId) { b ->
+        val nextBorder = if (preset == TableStylePreset.BOOKTABS) com.example.data.model.TableBorderStyle.BOOKTABS
+        else if (preset == TableStylePreset.MINIMAL) com.example.data.model.TableBorderStyle.MINIMAL
+        else if (b.borderStyle == com.example.data.model.TableBorderStyle.BOOKTABS || b.borderStyle == com.example.data.model.TableBorderStyle.MINIMAL) com.example.data.model.TableBorderStyle.FULL_GRID
+        else b.borderStyle
+        b.copy(stylePreset = preset, borderStyle = nextBorder)
+    }
+
+    fun setTableBorderStyle(blockId: String, borderStyle: com.example.data.model.TableBorderStyle) = updateTable(blockId) { b ->
+        b.copy(borderStyle = borderStyle)
+    }
+
+    fun toggleTableHeaderRow(blockId: String) = updateTable(blockId) { b ->
+        b.copy(hasHeaderRow = !b.hasHeaderRow)
+    }
+
+    fun toggleTableTotalRow(blockId: String) = updateTable(blockId) { b ->
+        b.copy(hasTotalRow = !b.hasTotalRow)
+    }
+
+    fun toggleTableBandedColumns(blockId: String) = updateTable(blockId) { b ->
+        b.copy(bandedColumns = !b.bandedColumns)
+    }
+
+    fun toggleTableFirstCol(blockId: String) = updateTable(blockId) { b ->
+        b.copy(highlightFirstCol = !b.highlightFirstCol)
     }
 
     fun tableInsertFormulaIntoLastRow(blockId: String, fnPrefix: String) {
@@ -3603,19 +3748,35 @@ class EditorViewModel(
     private fun toggleSpan(isOn: (InlineStyle) -> Boolean, set: (InlineStyle, Boolean) -> InlineStyle) {
         val p = activeParagraphOrFirst() ?: return
         val sel = _uiState.value.activeSelection
+        if (sel.start == sel.end) {
+            val base = _uiState.value.pendingTypingStyle ?: _uiState.value.activeStyle
+            val nextStyle = set(base, !isOn(base))
+            _uiState.update { it.copy(pendingTypingStyle = nextStyle, activeStyle = nextStyle) }
+            return
+        }
         val newSpans = RichTextHelper.toggleStyle(p.text.length, p.spans, sel, isOn, set)
         updateDocument(forceUndo = true) { doc ->
             doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it })
         }
+        val nextActive = RichTextHelper.effectiveStyleAt(newSpans, sel)
+        _uiState.update { it.copy(activeStyle = nextActive, pendingTypingStyle = null) }
     }
 
     private fun applySpanTransform(transform: (InlineStyle) -> InlineStyle) {
         val p = activeParagraphOrFirst() ?: return
         val sel = _uiState.value.activeSelection
+        if (sel.start == sel.end) {
+            val base = _uiState.value.pendingTypingStyle ?: _uiState.value.activeStyle
+            val nextStyle = transform(base)
+            _uiState.update { it.copy(pendingTypingStyle = nextStyle, activeStyle = nextStyle) }
+            return
+        }
         val newSpans = RichTextHelper.applySpanStyle(p.text.length, p.spans, sel, transform)
         updateDocument(forceUndo = true) { doc ->
             doc.copy(blocks = doc.blocks.map { if (it.id == p.id && it is DocBlock.Paragraph) it.copy(spans = newSpans) else it })
         }
+        val nextActive = RichTextHelper.effectiveStyleAt(newSpans, sel)
+        _uiState.update { it.copy(activeStyle = nextActive, pendingTypingStyle = null) }
     }
 
     private fun updateParagraph(transform: (DocBlock.Paragraph) -> DocBlock.Paragraph) {

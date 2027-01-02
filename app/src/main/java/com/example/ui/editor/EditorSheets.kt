@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,12 +94,11 @@ fun TablePickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Insert Table") },
+        title = { Text("Insert Table ($rows × $cols)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("$rows × $cols", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (r in 1..6) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    for (r in 1..8) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (c in 1..6) {
                                 val selected = r <= rows && c <= cols
@@ -107,22 +107,24 @@ fun TablePickerDialog(
                                         .size(30.dp)
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
-                                        .border(0.8.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                                        .border(0.9.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
                                         .clickable { rows = r; cols = c },
                                 )
                             }
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(TableStylePreset.BLUE_HEADER, TableStylePreset.CLASSIC, TableStylePreset.STRIPED, TableStylePreset.DARK_SLATE).forEach { p ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (preset == p) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.clickable { preset = p },
-                        ) {
-                            Text(p.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
-                        }
+                Text("Table Style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TableStylePreset.entries.forEach { p ->
+                        TableStylePreviewSwatch(
+                            preset = p,
+                            selected = preset == p,
+                            onClick = { preset = p },
+                        )
                     }
                 }
                 OutlinedButton(onClick = { onDismiss(); onImportCsv() }, modifier = Modifier.fillMaxWidth()) {
@@ -233,8 +235,8 @@ fun DrawingCanvasDialog(
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                    OutlinedButton(enabled = strokes.isNotEmpty(), onClick = { onSave(renderBitmap(), true); onDismiss() }) { Text("Overlay") }
-                    Button(enabled = strokes.isNotEmpty(), onClick = { onSave(renderBitmap(), false); onDismiss() }) { Text("Inline") }
+                    OutlinedButton(enabled = strokes.isNotEmpty(), onClick = { onSave(renderBitmap(), false); onDismiss() }) { Text("Inline") }
+                    Button(enabled = strokes.isNotEmpty(), onClick = { onSave(renderBitmap(), true); onDismiss() }) { Text("Place on Page") }
                 }
             }
         }

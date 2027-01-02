@@ -40,6 +40,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -171,18 +175,84 @@ fun FillOpacityControlRow(
 }
 
 /**
- * Docked advanced contextual toolbar shown above the ribbon whenever a DocBlock.Table is selected.
+ * Docked MS Word Table Design & Layout contextual toolbar shown above the ribbon
+ * whenever a DocBlock.Table is selected.
  */
+@Composable
+fun TableStylePreviewSwatch(
+    preset: TableStylePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val theme = remember(preset) { com.example.data.util.TableStylePalette.of(preset) }
+    val hdrColor = theme.headerBgArgb?.let { Color(it) } ?: Color.Transparent
+    val bandColor = Color(theme.bandRowBgArgb)
+    val bdrColor = Color(theme.borderArgb)
+    val primary = MaterialTheme.colorScheme.primary
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .border(if (selected) 1.5.dp else 0.7.dp, if (selected) primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+    ) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.size(width = 38.dp, height = 22.dp)) {
+            val w = size.width
+            val h = size.height
+            val rh = h / 3f
+            drawRect(Color.White)
+            if (theme.headerBgArgb != null) {
+                drawRect(hdrColor, size = androidx.compose.ui.geometry.Size(w, rh))
+            }
+            if (preset == TableStylePreset.STRIPED || theme.isDarkHeader) {
+                drawRect(bandColor, topLeft = androidx.compose.ui.geometry.Offset(0f, rh), size = androidx.compose.ui.geometry.Size(w, rh))
+            }
+            if (preset == TableStylePreset.BOOKTABS) {
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(0f, 1f), androidx.compose.ui.geometry.Offset(w, 1f), 2.2f)
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(0f, rh), androidx.compose.ui.geometry.Offset(w, rh), 1.1f)
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(0f, h - 1f), androidx.compose.ui.geometry.Offset(w, h - 1f), 2.2f)
+            } else if (preset == TableStylePreset.MINIMAL) {
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(0f, rh), androidx.compose.ui.geometry.Offset(w, rh), 1.2f)
+                drawLine(bdrColor.copy(alpha = 0.45f), androidx.compose.ui.geometry.Offset(0f, rh * 2f), androidx.compose.ui.geometry.Offset(w, rh * 2f), 0.7f)
+            } else {
+                drawRect(bdrColor, style = androidx.compose.ui.graphics.drawscope.Stroke(1f))
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(0f, rh), androidx.compose.ui.geometry.Offset(w, rh), 0.9f)
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(0f, rh * 2f), androidx.compose.ui.geometry.Offset(w, rh * 2f), 0.8f)
+                drawLine(bdrColor, androidx.compose.ui.geometry.Offset(w / 2f, 0f), androidx.compose.ui.geometry.Offset(w / 2f, h), 0.8f)
+            }
+        }
+        Text(
+            preset.label,
+            fontSize = 9.5.sp,
+            maxLines = 1,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
 @Composable
 fun TableQuickBar(
     block: DocBlock.Table,
     onAddRow: () -> Unit,
+    onRemoveRow: () -> Unit = {},
     onAddCol: () -> Unit,
+    onRemoveCol: () -> Unit = {},
     onMergeCells: () -> Unit,
     onUnmergeAll: () -> Unit,
     onRowHeightChange: (Float) -> Unit,
     onBorderWidthChange: (Float) -> Unit,
     onToggleZebra: () -> Unit,
+    onSelectStyle: (TableStylePreset) -> Unit = {},
+    onSelectBorderStyle: (com.example.data.model.TableBorderStyle) -> Unit = {},
+    onToggleHeaderRow: () -> Unit = {},
+    onToggleTotalRow: () -> Unit = {},
+    onToggleBandedCols: () -> Unit = {},
+    onToggleFirstCol: () -> Unit = {},
     onCycleStyle: () -> Unit,
     onSortCol: () -> Unit,
     onInsertFormula: (String) -> Unit,
@@ -192,6 +262,7 @@ fun TableQuickBar(
 ) {
     val rows = block.rows.size
     val cols = block.rows.maxOfOrNull { it.size } ?: 0
+    var activeTab by remember(block.id) { mutableStateOf(0) } // 0 = Design, 1 = Layout
     Surface(
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -204,7 +275,7 @@ fun TableQuickBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 260.dp)
+                .heightIn(max = 268.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -214,13 +285,25 @@ fun TableQuickBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Text(
-                        "Table ${rows}×$cols • ${block.stylePreset.label}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                        Text(
+                            "${rows}×$cols",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    FilterChip(
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        label = { Text("Design", fontSize = 11.sp) },
+                    )
+                    FilterChip(
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        label = { Text("Layout", fontSize = 11.sp) },
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -233,63 +316,104 @@ fun TableQuickBar(
                 }
             }
 
-            // Structure + Merge/Split row
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilterChip(selected = false, onClick = onAddRow, leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(15.dp)) }, label = { Text("Row", fontSize = 11.sp) })
-                FilterChip(selected = false, onClick = onAddCol, leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(15.dp)) }, label = { Text("Col", fontSize = 11.sp) })
-                FilterChip(selected = false, onClick = onMergeCells, leadingIcon = { Icon(Icons.Outlined.MergeType, null, Modifier.size(15.dp)) }, label = { Text("Merge Row", fontSize = 11.sp) })
-                FilterChip(selected = false, onClick = onUnmergeAll, label = { Text("Unmerge", fontSize = 11.sp) })
-                FilterChip(
-                    selected = block.stylePreset == TableStylePreset.STRIPED,
-                    onClick = onToggleZebra,
-                    label = { Text("Zebra", fontSize = 11.sp) },
+            if (activeTab == 0) {
+                // Visual MS Word Table Style Gallery
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TableStylePreset.entries.forEach { preset ->
+                        TableStylePreviewSwatch(
+                            preset = preset,
+                            selected = block.stylePreset == preset,
+                            onClick = { onSelectStyle(preset) },
+                        )
+                    }
+                }
+
+                // MS Word Table Style Options
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(selected = block.hasHeaderRow, onClick = onToggleHeaderRow, label = { Text("Header", fontSize = 11.sp) })
+                    FilterChip(selected = block.hasTotalRow, onClick = onToggleTotalRow, label = { Text("Total Row", fontSize = 11.sp) })
+                    FilterChip(selected = block.bandedRows || block.stylePreset == TableStylePreset.STRIPED, onClick = onToggleZebra, label = { Text("Banded Rows", fontSize = 11.sp) })
+                    FilterChip(selected = block.bandedColumns, onClick = onToggleBandedCols, label = { Text("Banded Cols", fontSize = 11.sp) })
+                    FilterChip(selected = block.highlightFirstCol, onClick = onToggleFirstCol, label = { Text("First Col", fontSize = 11.sp) })
+                }
+
+                // Border Style Selector
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Borders:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    com.example.data.model.TableBorderStyle.entries.forEach { bs ->
+                        FilterChip(
+                            selected = block.borderStyle == bs,
+                            onClick = { onSelectBorderStyle(bs) },
+                            label = { Text(bs.label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+
+                ThicknessControlRow(
+                    label = "Width:",
+                    value = block.borderWidthPt,
+                    valueRange = 0.3f..4.0f,
+                    presets = listOf(0.5f, 1.0f, 1.5f, 2.5f),
+                    unitSuffix = "pt",
+                    onValueChange = onBorderWidthChange,
                 )
-                FilterChip(selected = false, onClick = onCycleStyle, leadingIcon = { Icon(Icons.Outlined.Palette, null, Modifier.size(15.dp)) }, label = { Text("Style", fontSize = 11.sp) })
-                FilterChip(selected = false, onClick = onSortCol, leadingIcon = { Icon(Icons.Outlined.SortByAlpha, null, Modifier.size(15.dp)) }, label = { Text("Sort", fontSize = 11.sp) })
-            }
+            } else {
+                // Row / Column Structure + Merge / Split / Sort
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(selected = false, onClick = onAddRow, leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(15.dp)) }, label = { Text("Row", fontSize = 11.sp) })
+                    FilterChip(selected = false, onClick = onRemoveRow, label = { Text("−Row", fontSize = 11.sp) })
+                    FilterChip(selected = false, onClick = onAddCol, leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(15.dp)) }, label = { Text("Col", fontSize = 11.sp) })
+                    FilterChip(selected = false, onClick = onRemoveCol, label = { Text("−Col", fontSize = 11.sp) })
+                    FilterChip(selected = false, onClick = onMergeCells, leadingIcon = { Icon(Icons.Outlined.MergeType, null, Modifier.size(15.dp)) }, label = { Text("Merge Row", fontSize = 11.sp) })
+                    FilterChip(selected = false, onClick = onUnmergeAll, label = { Text("Unmerge", fontSize = 11.sp) })
+                    FilterChip(selected = false, onClick = onSortCol, leadingIcon = { Icon(Icons.Outlined.SortByAlpha, null, Modifier.size(15.dp)) }, label = { Text("Sort", fontSize = 11.sp) })
+                }
 
-            // Formula helper chips
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.Functions, "Formula", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                listOf("=SUM", "=AVG", "=MIN", "=MAX", "=COUNT").forEach { fn ->
-                    TextButton(onClick = { onInsertFormula(fn) }) { Text(fn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                // Formula helper chips
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Functions, "Formula", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    listOf("=SUM", "=AVG", "=MIN", "=MAX", "=COUNT").forEach { fn ->
+                        TextButton(onClick = { onInsertFormula(fn) }) { Text(fn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+
+                // Row Height presets
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.ViewStream, "Row height", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Height:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf("Auto" to 0f, "28" to 28f, "38" to 38f, "50" to 50f, "68" to 68f).forEach { (lbl, h) ->
+                        FilterChip(
+                            selected = abs(block.rowHeightDp - h) < 1f,
+                            onClick = { onRowHeightChange(h) },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                        )
+                    }
                 }
             }
-
-            // Row Height slider + presets
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.ViewStream, "Row height", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Height:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                listOf("Auto" to 0f, "28" to 28f, "38" to 38f, "50" to 50f, "68" to 68f).forEach { (lbl, h) ->
-                    FilterChip(
-                        selected = abs(block.rowHeightDp - h) < 1f,
-                        onClick = { onRowHeightChange(h) },
-                        label = { Text(lbl, fontSize = 11.sp) },
-                    )
-                }
-            }
-
-            // Border Width slider + presets
-            ThicknessControlRow(
-                label = "Border:",
-                value = block.borderWidthPt,
-                valueRange = 0.3f..5f,
-                presets = listOf(0.5f, 1.0f, 1.5f, 2.5f, 4.0f),
-                unitSuffix = "pt",
-                onValueChange = onBorderWidthChange,
-            )
         }
     }
 }

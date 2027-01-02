@@ -52,10 +52,10 @@ object PageLayoutSpec {
     const val CONTINUATION_SLICE_TOP_PAD_PT = 0f
 
     fun headerReservePt(setup: PageSetup): Float =
-        if (setup.headerText.isNotBlank()) HEADER_RESERVE_PT else 0f
+        if (setup.headerText.isNotBlank() || (setup.showPageNumbers && setup.pageNumberInHeader)) HEADER_RESERVE_PT else 0f
 
     fun footerReservePt(setup: PageSetup): Float =
-        if (setup.footerText.isNotBlank() || setup.showPageNumbers) FOOTER_RESERVE_PT else 0f
+        if (setup.footerText.isNotBlank() || (setup.showPageNumbers && !setup.pageNumberInHeader)) FOOTER_RESERVE_PT else 0f
 
     fun contentTopLimitPt(setup: PageSetup): Float =
         setup.effTopPt() + headerReservePt(setup)

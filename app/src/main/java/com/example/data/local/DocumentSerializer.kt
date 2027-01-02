@@ -143,11 +143,16 @@ object DocumentSerializer {
             put("pageNumbers", setup.showPageNumbers)
             put("pnFmt", setup.pageNumberFormat.name)
             put("pnAlign", setup.pageNumberAlign.name)
+            if (setup.pageNumberStartAt != 1) put("pnStart", setup.pageNumberStartAt)
+            if (setup.pageNumberInHeader) put("pnInHdr", true)
             put("watermark", setup.watermarkText)
             put("wmOp", setup.watermarkOpacity.toDouble())
             put("wmAng", setup.watermarkAngleDeg.toDouble())
             put("wmCol", setup.watermarkColorArgb)
             put("wmSc", setup.watermarkScale.toDouble())
+            if (setup.watermarkFontFamily != "Inter") put("wmFont", setup.watermarkFontFamily)
+            if (setup.watermarkImageFileName != null) put("wmImg", setup.watermarkImageFileName)
+            if (!setup.watermarkWashout) put("wmWash", false)
             put("diffOE", setup.differentOddEvenHeaders)
             if (setup.evenHeaderText.isNotEmpty()) put("evenHdr", setup.evenHeaderText)
             if (setup.evenFooterText.isNotEmpty()) put("evenFtr", setup.evenFooterText)
@@ -158,6 +163,9 @@ object DocumentSerializer {
             put("lineNums", setup.showLineNumbers)
             if (setup.showFormattingMarks) put("fmtMarks", true)
             put("snap", setup.snapEnabled)
+            if (setup.gutterPt > 0f) put("gutterPt", setup.gutterPt.toDouble())
+            if (setup.gutterPosition != "LEFT") put("gutterPos", setup.gutterPosition)
+            if (setup.hyphenationEnabled) put("hyph", true)
             if (setup.pageDesignOverrides.isNotEmpty()) {
                 put("pageOverrides", JSONObject().apply {
                     setup.pageDesignOverrides.forEach { (idx, ov) ->
@@ -294,6 +302,10 @@ object DocumentSerializer {
             put("repHdr", block.repeatHeaderRow)
             if (block.rowHeightDp > 0f) put("rh", block.rowHeightDp.toDouble())
             if (block.borderWidthPt != 0.8f) put("bw", block.borderWidthPt.toDouble())
+            if (block.bandedRows) put("br", true)
+            if (block.bandedColumns) put("bc", true)
+            if (block.highlightFirstCol) put("fc", true)
+            if (block.hasTotalRow) put("tr", true)
             put("rows", JSONArray().apply {
                 block.rows.forEach { row ->
                     put(JSONArray().apply {
@@ -437,11 +449,16 @@ object DocumentSerializer {
             showPageNumbers = so.optBoolean("pageNumbers", true),
             pageNumberFormat = enumOrDefault(so.optString("pnFmt"), PageNumberFormat.SIMPLE),
             pageNumberAlign = enumOrDefault(so.optString("pnAlign"), PageNumberAlign.RIGHT),
+            pageNumberStartAt = so.optInt("pnStart", 1).coerceAtLeast(1),
+            pageNumberInHeader = so.optBoolean("pnInHdr", false),
             watermarkText = so.optString("watermark", ""),
             watermarkOpacity = so.optDouble("wmOp", 0.08).toFloat(),
             watermarkAngleDeg = so.optDouble("wmAng", -35.0).toFloat(),
             watermarkColorArgb = so.optInt("wmCol", 0xFF2B579A.toInt()),
             watermarkScale = so.optDouble("wmSc", 1.0).toFloat().coerceIn(0.4f, 2.2f),
+            watermarkFontFamily = so.optString("wmFont", "Inter"),
+            watermarkImageFileName = if (so.has("wmImg")) so.optString("wmImg").ifBlank { null } else null,
+            watermarkWashout = so.optBoolean("wmWash", true),
             differentOddEvenHeaders = so.optBoolean("diffOE", false),
             evenHeaderText = so.optString("evenHdr", ""),
             evenFooterText = so.optString("evenFtr", ""),
@@ -452,6 +469,9 @@ object DocumentSerializer {
             showLineNumbers = so.optBoolean("lineNums", false),
             showFormattingMarks = so.optBoolean("fmtMarks", false),
             snapEnabled = so.optBoolean("snap", true),
+            gutterPt = so.optDouble("gutterPt", 0.0).toFloat().coerceIn(0f, 72f),
+            gutterPosition = so.optString("gutterPos", "LEFT"),
+            hyphenationEnabled = so.optBoolean("hyph", false),
             pageDesignOverrides = buildMap {
                 so.optJSONObject("pageOverrides")?.let { mapObj ->
                     val keys = mapObj.keys()
@@ -678,6 +698,10 @@ object DocumentSerializer {
                 repeatHeaderRow = obj.optBoolean("repHdr", true),
                 rowHeightDp = obj.optDouble("rh", 0.0).toFloat().coerceIn(0f, 120f),
                 borderWidthPt = obj.optDouble("bw", 0.8).toFloat().coerceIn(0.25f, 6f),
+                bandedRows = obj.optBoolean("br", false),
+                bandedColumns = obj.optBoolean("bc", false),
+                highlightFirstCol = obj.optBoolean("fc", false),
+                hasTotalRow = obj.optBoolean("tr", false),
             )
         }
         "img" -> {

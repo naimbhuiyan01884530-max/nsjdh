@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CropPortrait
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.FilterNone
 import androidx.compose.material.icons.outlined.FitScreen
@@ -182,10 +183,8 @@ fun EditorScreen(
     var showEquationEditor by remember { mutableStateOf<DocBlock.Equation?>(null) }
     var showEquationOverlayEditor by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
     var showNewEquation by remember { mutableStateOf(false) }
-    var showQr by remember { mutableStateOf(false) }
     var showCoverEditor by remember { mutableStateOf<DocBlock.CoverPage?>(null) }
     var showNewCover by remember { mutableStateOf(false) }
-    var showCitations by remember { mutableStateOf(false) }
     var showFootnotes by remember { mutableStateOf(false) }
     var showSnippets by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
@@ -202,17 +201,11 @@ fun EditorScreen(
     var showCommands by remember { mutableStateOf(false) }
     var showPinLock by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
-    var showInsertStudio by remember { mutableStateOf(false) }
     var showThemes by remember { mutableStateOf(false) }
     var showWatermark by remember { mutableStateOf(false) }
-    var showDocProperties by remember { mutableStateOf(false) }
     var showGoTo by remember { mutableStateOf(false) }
     var showParaTools by remember { mutableStateOf(false) }
-    var showInspect by remember { mutableStateOf(false) }
     var showReviewingPane by remember { mutableStateOf(false) }
-    var showCombineDocs by remember { mutableStateOf(false) }
-    var showMailMerge by remember { mutableStateOf(false) }
-    var showEnvelopes by remember { mutableStateOf(false) }
     var showImmersiveReader by remember { mutableStateOf(false) }
     var cropOverlayTarget by remember { mutableStateOf<com.example.data.model.PageOverlayItem?>(null) }
     var cropBlockTarget by remember { mutableStateOf<DocBlock.Image?>(null) }
@@ -380,6 +373,8 @@ fun EditorScreen(
         state.document.footnotes.size,
         context,
     ) {
+        // Coalesce rapid keystrokes so pagination never competes with IME frames
+        kotlinx.coroutines.delay(40)
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             paginateBlocks(state.document.blocks, setup, state.document.footnotes.size, context)
         }
@@ -403,6 +398,28 @@ fun EditorScreen(
     }
     val unifiedTotalPages = if (isPdfMode && pdfTransforms.isNotEmpty()) pdfTransforms.size else pageSlices.size.coerceAtLeast(1)
     val clampedActivePageIdx = state.activePdfPageIndex.coerceIn(0, unifiedTotalPages - 1)
+
+    // Keep activePdfPageIndex locked to whichever page is most visible on screen (no tap required!)
+    val currentActivePageState = androidx.compose.runtime.rememberUpdatedState(state.activePdfPageIndex)
+    LaunchedEffect(isPdfMode, state.viewMode, state.singlePageMode) {
+        if (state.singlePageMode) return@LaunchedEffect
+        val listSt = when {
+            isPdfMode -> pdfLazyListState
+            state.viewMode == EditorViewMode.PRINT -> pageLazyListState
+            else -> null
+        } ?: return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            val info = listSt.layoutInfo
+            val items = info.visibleItemsInfo
+            if (items.isEmpty()) return@snapshotFlow null
+            val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2
+            items.minByOrNull { kotlin.math.abs((it.offset + it.size / 2) - vpCenter) }?.index
+        }.collect { visIdx ->
+            if (visIdx != null && visIdx != currentActivePageState.value) {
+                viewModel.setActivePdfPageIndex(visIdx)
+            }
+        }
+    }
 
     LaunchedEffect(state.scrollToPageEvent) {
         val event = state.scrollToPageEvent ?: return@LaunchedEffect
@@ -510,19 +527,13 @@ fun EditorScreen(
             add(CommandEntry(s.preview, s.tabView) { viewModel.setShowPreviewScreen(true) })
             add(CommandEntry(s.inkMode, s.tabDraw) { viewModel.setToolMode(if (state.toolMode == EditorToolMode.INK) EditorToolMode.TEXT else EditorToolMode.INK) })
             if (isPdfMode) add(CommandEntry(s.pageOrganizer, s.tabView) { viewModel.setShowOrganizerScreen(true) })
-            add(CommandEntry("Insert Studio", s.tabInsert) { showInsertStudio = true })
             add(CommandEntry("Themes & Styles", s.tabLayout) { showThemes = true })
             add(CommandEntry("Watermark Gallery", s.tabLayout) { showWatermark = true })
-            add(CommandEntry("Document Properties", s.tabReview) { showDocProperties = true })
             add(CommandEntry("Go To (Page / Heading / Table)", s.tabHome) { showGoTo = true })
             add(CommandEntry("Paragraph & Text Effects", s.tabHome) { showParaTools = true })
             add(CommandEntry("Toggle Formatting Marks (¶)", s.tabHome) { viewModel.toggleFormattingMarks() })
-            add(CommandEntry("Inspect Document (Privacy)", s.tabReview) { showInspect = true })
             add(CommandEntry("Reviewing & Accessibility Pane", s.tabReview) { viewModel.runProofingCheck(); showReviewingPane = true })
             add(CommandEntry(if (state.document.markedAsFinal) "Unlock Final Mode" else "Mark as Final", s.tabReview) { viewModel.setMarkedAsFinal(!state.document.markedAsFinal) })
-            add(CommandEntry("Combine Document", s.tabReview) { showCombineDocs = true })
-            add(CommandEntry("Mail Merge Lite (CSV)", s.tabLayout) { showMailMerge = true })
-            add(CommandEntry("Envelopes & Labels", s.tabLayout) { showEnvelopes = true })
             add(CommandEntry("Immersive Reader", s.tabView) { showImmersiveReader = true })
             add(CommandEntry("Export All Pages to Gallery (PNG)", s.share) { viewModel.exportPagesToGallery(asJpg = false) })
             add(CommandEntry("Export All Pages to Gallery (JPG)", s.share) { viewModel.exportPagesToGallery(asJpg = true) })
@@ -536,13 +547,9 @@ fun EditorScreen(
             add(CommandEntry(s.equation, s.tabInsert) { showNewEquation = true })
             add(CommandEntry(if (state.equationModeEnabled) "Equation Mode: ON (Turn Off)" else "Equation Mode: OFF (Turn On)", s.tabInsert) { viewModel.toggleEquationMode() })
             add(CommandEntry("Convert All LaTeX to Equations", s.tabInsert) { viewModel.convertAllLatexInDocument() })
-            add(CommandEntry(s.qrBarcode, s.tabInsert) { showQr = true })
             add(CommandEntry(s.coverPage, s.tabInsert) { showNewCover = true })
             add(CommandEntry(s.toc, s.tabInsert) { viewModel.insertToc() })
-            add(CommandEntry(s.listFigures, s.tabInsert) { viewModel.insertListOfFigures() })
             add(CommandEntry(s.footnote, s.tabInsert) { showFootnotes = true })
-            add(CommandEntry(s.citation, s.tabInsert) { showCitations = true })
-            add(CommandEntry(s.bibliography, s.tabInsert) { viewModel.insertBibliography(CitationStyle.APA) })
             add(CommandEntry(s.snippets, s.tabHome) { showSnippets = true })
             add(CommandEntry(s.clipboard, s.tabHome) { showClipboard = true })
             add(CommandEntry(s.pageBreak, s.tabInsert) { viewModel.insertPageBreak() })
@@ -575,23 +582,23 @@ fun EditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(extraColors.deskBackground)
-            .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
-                    when (ev.key) {
-                        Key.B -> { viewModel.toggleBold(); true }
-                        Key.I -> { viewModel.toggleItalic(); true }
-                        Key.U -> { viewModel.toggleUnderline(); true }
-                        Key.Z -> { viewModel.undo(); true }
-                        Key.Y -> { viewModel.redo(); true }
-                        Key.S -> { viewModel.saveNow(); true }
-                        Key.F -> { viewModel.setFindBarVisible(true); true }
-                        Key.A -> { viewModel.selectAllInActiveParagraph(); true }
-                        Key.P -> { viewModel.printCurrentDocument(context); true }
-                        Key.G -> { showGoTo = true; true }
-                        else -> false
+            .hardwareEditorShortcuts(
+                viewModel = viewModel,
+                context = context,
+                selectedOverlayId = state.selectedOverlayId,
+                zoomPercent = state.zoomPercent,
+                onOpenGoTo = { showGoTo = true },
+                onInsertPageBreak = viewModel::insertPageBreak,
+                onAddBlankPageEnd = { viewModel.addBlankPageAfter(pageSlices.lastIndex, pageSlices) },
+                onEscape = {
+                    when {
+                        state.findBarVisible -> viewModel.setFindBarVisible(false)
+                        state.selectedOverlayId != null -> viewModel.selectOverlay(null)
+                        state.freeTextMode -> viewModel.toggleFreeTextMode()
+                        state.ribbonExpanded -> viewModel.setRibbonExpanded(false)
                     }
-                } else false
-            },
+                },
+            ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Editor Chrome
@@ -601,102 +608,41 @@ fun EditorScreen(
                 modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars),
             ) {
                 Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { viewModel.saveNow(); onBack() }, modifier = Modifier.testTag("editor_back_button")) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back")
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            BasicTextField(
-                                value = state.document.title,
-                                onValueChange = viewModel::renameTitle,
-                                singleLine = true,
-                                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth().testTag("editor_title_input"),
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "${setup.pageSize.label} • ${state.stats.words}w • p.${clampedActivePageIdx + 1}/$unifiedTotalPages • ${if (state.isSaving) "…" else state.lastSavedLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (state.pomodoroRunning) {
-                                    Text(
-                                        text = "%02d:%02d".format(state.pomodoroSecondsLeft / 60, state.pomodoroSecondsLeft % 60),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.setToolMode(if (state.toolMode == EditorToolMode.INK) EditorToolMode.TEXT else EditorToolMode.INK) },
-                            modifier = Modifier.testTag("editor_ink_toggle"),
-                        ) {
-                            Icon(
-                                Icons.Outlined.Draw,
-                                contentDescription = s.inkMode,
-                                tint = if (state.toolMode == EditorToolMode.INK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        IconButton(onClick = { viewModel.setShowPreviewScreen(true) }, modifier = Modifier.testTag("editor_preview_button")) {
-                            Icon(Icons.Outlined.Preview, contentDescription = s.preview)
-                        }
-                        IconButton(onClick = { showCommands = true }, modifier = Modifier.testTag("editor_commands_button")) {
-                            Icon(Icons.Outlined.Search, contentDescription = s.commands)
-                        }
-                        IconButton(onClick = { showExport = true }, modifier = Modifier.testTag("editor_export_button")) {
-                            Icon(Icons.Outlined.Share, contentDescription = s.export)
-                        }
-                        Box {
-                            IconButton(onClick = { showOverflowMenu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
-                            DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
-                                if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (state.singlePageMode) "Continuous Scroll View" else "Single Page View") },
-                                        leadingIcon = { Icon(if (state.singlePageMode) Icons.Outlined.FilterNone else Icons.Outlined.CropPortrait, null) },
-                                        onClick = { showOverflowMenu = false; viewModel.toggleSinglePageMode() },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(if (showThumbnailStrip) "Hide Pages Strip" else "Pages Strip") },
-                                        leadingIcon = { Icon(Icons.Outlined.ViewCarousel, null) },
-                                        onClick = { showOverflowMenu = false; showThumbnailStrip = !showThumbnailStrip },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Manage Pages ($unifiedTotalPages)") },
-                                        leadingIcon = { Icon(Icons.Outlined.Layers, null) },
-                                        onClick = { showOverflowMenu = false; showPageManager = true },
-                                    )
-                                } else if (isPdfMode) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (state.singlePageMode) "Continuous Scroll View" else "Single Page View") },
-                                        leadingIcon = { Icon(if (state.singlePageMode) Icons.Outlined.FilterNone else Icons.Outlined.CropPortrait, null) },
-                                        onClick = { showOverflowMenu = false; viewModel.toggleSinglePageMode() },
-                                    )
-                                }
-                                DropdownMenuItem(text = { Text(s.save) }, leadingIcon = { Icon(Icons.Outlined.Save, null) }, onClick = { showOverflowMenu = false; viewModel.saveNow() })
-                                DropdownMenuItem(text = { Text(s.undo) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Undo, null) }, enabled = state.canUndo, onClick = { showOverflowMenu = false; viewModel.undo() })
-                                DropdownMenuItem(text = { Text(s.redo) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Redo, null) }, enabled = state.canRedo, onClick = { showOverflowMenu = false; viewModel.redo() })
-                                DropdownMenuItem(text = { Text(s.findReplace) }, leadingIcon = { Icon(Icons.Outlined.Search, null) }, onClick = { showOverflowMenu = false; viewModel.setFindBarVisible(true) })
-                                DropdownMenuItem(text = { Text(s.dictate) }, leadingIcon = { Icon(Icons.Outlined.Mic, null) }, onClick = { showOverflowMenu = false; startDictation() })
-                                DropdownMenuItem(text = { Text(if (state.isSpeaking) s.stopAudio else s.readAloud) }, leadingIcon = { Icon(if (state.isSpeaking) Icons.Outlined.Stop else Icons.Outlined.VolumeUp, null) }, onClick = { showOverflowMenu = false; viewModel.toggleReadAloud() })
-                                if (isPdfMode) DropdownMenuItem(text = { Text(s.pageOrganizer) }, leadingIcon = { Icon(Icons.Outlined.ViewColumn, null) }, onClick = { showOverflowMenu = false; viewModel.setShowOrganizerScreen(true) })
-                                DropdownMenuItem(text = { Text(s.lock) }, leadingIcon = { Icon(Icons.Outlined.Lock, null) }, onClick = { showOverflowMenu = false; showPinLock = true })
-                                DropdownMenuItem(text = { Text(s.print) }, onClick = { showOverflowMenu = false; viewModel.printCurrentDocument(context) })
-                            }
-                        }
-                    }
+                    EditorTopChromeRow(
+                        title = state.document.title,
+                        subtitle = "${setup.pageSize.label} • ${state.stats.words}w • p.${clampedActivePageIdx + 1}/$unifiedTotalPages • ${if (state.isSaving) "…" else state.lastSavedLabel}",
+                        pomodoroRunning = state.pomodoroRunning,
+                        pomodoroSecondsLeft = state.pomodoroSecondsLeft,
+                        toolMode = state.toolMode,
+                        viewMode = state.viewMode,
+                        isPdfMode = isPdfMode,
+                        singlePageMode = state.singlePageMode,
+                        showThumbnailStrip = showThumbnailStrip,
+                        unifiedTotalPages = unifiedTotalPages,
+                        canUndo = state.canUndo,
+                        canRedo = state.canRedo,
+                        isSpeaking = state.isSpeaking,
+                        showOverflowMenu = showOverflowMenu,
+                        onOverflowMenuChange = { showOverflowMenu = it },
+                        onBack = { viewModel.saveNow(); onBack() },
+                        onRenameTitle = viewModel::renameTitle,
+                        onToggleInkMode = { viewModel.setToolMode(if (state.toolMode == EditorToolMode.INK) EditorToolMode.TEXT else EditorToolMode.INK) },
+                        onOpenPreview = { viewModel.setShowPreviewScreen(true) },
+                        onOpenCommands = { showCommands = true },
+                        onOpenExport = { showExport = true },
+                        onToggleSinglePage = viewModel::toggleSinglePageMode,
+                        onToggleThumbnailStrip = { showThumbnailStrip = !showThumbnailStrip },
+                        onOpenPageManager = { showPageManager = true },
+                        onSave = { viewModel.saveNow() },
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onOpenFind = { viewModel.setFindBarVisible(true) },
+                        onStartDictation = ::startDictation,
+                        onToggleReadAloud = viewModel::toggleReadAloud,
+                        onOpenOrganizer = { viewModel.setShowOrganizerScreen(true) },
+                        onOpenPinLock = { showPinLock = true },
+                        onPrint = { viewModel.printCurrentDocument(context) },
+                    )
 
                     // Word goal progress strip
                     if (state.document.wordGoal > 0) {
@@ -795,7 +741,11 @@ fun EditorScreen(
                         .background(extraColors.deskBackground)
                         .pinchZoomOnly(enabled = state.toolMode != EditorToolMode.INK) { factor ->
                             viewModel.setZoom((state.zoomPercent * factor).coerceIn(0.4f, 2.5f))
-                        },
+                        }
+                        .ctrlScrollZoom(
+                            currentZoom = { state.zoomPercent },
+                            onZoomChange = viewModel::setZoom,
+                        ),
                 ) {
                     val basePdfW = (maxWidth - 24.dp).coerceIn(240.dp, 760.dp)
                     val scaledPdfW = (basePdfW * state.zoomPercent).coerceIn(180.dp, 1800.dp)
@@ -862,7 +812,7 @@ fun EditorScreen(
                                             shadowElevation = 3.dp,
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .clickable { viewModel.setActivePdfPageIndex(pageIdx) },
+                                                .noRippleClickable { viewModel.setActivePdfPageIndex(pageIdx) },
                                         ) {
                                             Box(modifier = Modifier.fillMaxSize()) {
                                                 pageBmp?.let { b ->
@@ -906,7 +856,11 @@ fun EditorScreen(
                             .background(extraColors.deskBackground)
                             .pinchZoomOnly(enabled = state.toolMode != EditorToolMode.INK) { factor ->
                                 viewModel.setZoom((state.zoomPercent * factor).coerceIn(0.4f, 2.5f))
-                            },
+                            }
+                            .ctrlScrollZoom(
+                                currentZoom = { state.zoomPercent },
+                                onZoomChange = viewModel::setZoom,
+                            ),
                     ) {
                         val effW = setup.effWidthPt().toFloat().coerceAtLeast(100f)
                         val effH = setup.effHeightPt().toFloat().coerceAtLeast(100f)
@@ -943,7 +897,7 @@ fun EditorScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.width(listWidth).fillMaxHeight(),
                             ) {
-                                items(items = visibleSlices, key = { slice -> "page_${slice.pageIndex}" }) { slice ->
+                                items(items = visibleSlices, key = { slice -> "page_${slice.pageIndex}" }, contentType = { "doc_page" }) { slice ->
                                     val pIdx = slice.pageIndex
                                     val pNum = pIdx + 1
                                     val pSetup = remember(setup, pIdx) { setup.effectiveForPage(pIdx) }
@@ -986,7 +940,7 @@ fun EditorScreen(
                                                     shape = RoundedCornerShape(12.dp),
                                                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                                                     modifier = Modifier.clickable {
-                                                        viewModel.addBlankPageAfter(pIdx, pageSlices)
+                                                        viewModel.addBlankPageAfter(pageSlices.lastIndex, pageSlices)
                                                     }.testTag("page_header_add_page_$pIdx"),
                                                 ) {
                                                     Text(
@@ -996,50 +950,6 @@ fun EditorScreen(
                                                         color = MaterialTheme.colorScheme.primary,
                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                                     )
-                                                }
-                                                if (!state.singlePageMode && totalPagesCount > 1) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                                                        modifier = Modifier.clickable {
-                                                            viewModel.setActivePdfPageIndex(pIdx)
-                                                            viewModel.setSinglePageMode(true)
-                                                        },
-                                                    ) {
-                                                        Text(
-                                                            text = "Edit Page",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            maxLines = 1,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                        )
-                                                    }
-                                                }
-                                                Surface(
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = if (hasCustomDesign) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                                                    modifier = Modifier.clickable {
-                                                        viewModel.setActivePdfPageIndex(pIdx)
-                                                        designEditPageIndex = pIdx
-                                                    },
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Outlined.Palette,
-                                                            contentDescription = "Page $pNum design",
-                                                            modifier = Modifier.size(13.dp),
-                                                            tint = if (hasCustomDesign) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                        Text(
-                                                            text = "Design",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (hasCustomDesign) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
                                                 }
                                             }
                                         }
@@ -1057,7 +967,7 @@ fun EditorScreen(
                                                 shadowElevation = 4.dp,
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .clickable { viewModel.setActivePdfPageIndex(pIdx) },
+                                                    .noRippleClickable { viewModel.setActivePdfPageIndex(pIdx) },
                                             ) {
                                                 Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                                                     StationeryAndBorderBackground(
@@ -1070,12 +980,31 @@ fun EditorScreen(
                                                         modifier = Modifier.matchParentSize(),
                                                     )
 
-                                                    if (pSetup.watermarkText.isNotBlank()) {
+                                                    val wmImgName = pSetup.watermarkImageFileName
+                                                    if (wmImgName != null) {
+                                                        val wmBmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, wmImgName) {
+                                                            value = com.example.data.util.ImageHelper.loadBitmap(context, wmImgName, reqMaxPx = 900)
+                                                        }
+                                                        val loadedWmBmp = wmBmp
+                                                        if (loadedWmBmp != null) {
+                                                            Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+                                                                androidx.compose.foundation.Image(
+                                                                    bitmap = loadedWmBmp.asImageBitmap(),
+                                                                    contentDescription = null,
+                                                                    alpha = if (pSetup.watermarkWashout) 0.18f else 0.55f,
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth((0.55f * pSetup.watermarkScale).coerceIn(0.2f, 0.95f))
+                                                                        .graphicsLayer { rotationZ = pSetup.watermarkAngleDeg },
+                                                                )
+                                                            }
+                                                        }
+                                                    } else if (pSetup.watermarkText.isNotBlank()) {
                                                         val wmBase = if (pIsDark && pSetup.watermarkColorArgb == 0xFF2B579A.toInt()) Color.White else Color(pSetup.watermarkColorArgb)
                                                         val wmColor = wmBase.copy(alpha = pSetup.watermarkOpacity.coerceIn(0.03f, 0.55f))
                                                         Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
                                                             Text(
                                                                 text = pSetup.watermarkText.uppercase(),
+                                                                fontFamily = com.example.ui.theme.resolveFontFamily(pSetup.watermarkFontFamily),
                                                                 fontSize = (36f * pSetup.watermarkScale.coerceIn(0.5f, 2f)).coerceIn(14f, 96f).sp,
                                                                 fontWeight = FontWeight.Bold,
                                                                 color = wmColor,
@@ -1092,8 +1021,19 @@ fun EditorScreen(
                                                     val pRightDp = pSetup.effRightPtForPage(pIdx).dp
                                                     val pHdrText = pSetup.headerForPage(pIdx)
                                                     val pFtrText = pSetup.footerForPage(pIdx)
-                                                    val reserveHeader = setup.headerText.isNotBlank()
-                                                    val reserveFooter = setup.footerText.isNotBlank() || setup.showPageNumbers
+                                                    val reserveHeader = setup.headerText.isNotBlank() || (setup.showPageNumbers && setup.pageNumberInHeader)
+                                                    val reserveFooter = setup.footerText.isNotBlank() || (setup.showPageNumbers && !setup.pageNumberInHeader)
+                                                    val pgNumLabel = com.example.data.model.formatPageNumberLabel(
+                                                        pageNum1Based = pNum,
+                                                        totalPages = totalPagesCount,
+                                                        format = pSetup.pageNumberFormat,
+                                                        startAt = pSetup.pageNumberStartAt,
+                                                    )
+                                                    val pgAlign = when (pSetup.pageNumberAlign) {
+                                                        com.example.data.model.PageNumberAlign.LEFT -> Alignment.CenterStart
+                                                        com.example.data.model.PageNumberAlign.CENTER -> Alignment.Center
+                                                        com.example.data.model.PageNumberAlign.RIGHT -> Alignment.CenterEnd
+                                                    }
                                                     CompositionLocalProvider(LocalDensity provides paperDensity) {
                                                     Column(
                                                         modifier = Modifier
@@ -1105,9 +1045,17 @@ fun EditorScreen(
                                                                 modifier = Modifier.fillMaxWidth().height(PageLayoutSpec.HEADER_RESERVE_PT.dp),
                                                                 contentAlignment = Alignment.BottomStart,
                                                             ) {
-                                                                if (!hideHf && pHdrText.isNotBlank()) {
+                                                                if (!hideHf && (pHdrText.isNotBlank() || (pSetup.showPageNumbers && pSetup.pageNumberInHeader))) {
                                                                     Column(modifier = Modifier.fillMaxWidth()) {
-                                                                        Text(pHdrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f))
+                                                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                                                            if (pHdrText.isNotBlank()) {
+                                                                                val hAlign = if (pSetup.pageNumberInHeader && pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) Alignment.CenterEnd else Alignment.CenterStart
+                                                                                Text(pHdrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(hAlign))
+                                                                            }
+                                                                            if (pSetup.showPageNumbers && pSetup.pageNumberInHeader) {
+                                                                                Text(pgNumLabel, fontSize = 9.5.sp, maxLines = 1, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(pgAlign))
+                                                                            }
+                                                                        }
                                                                         Spacer(Modifier.height(3.dp))
                                                                         HorizontalDivider(thickness = 0.5.dp, color = pMuted.copy(alpha = 0.28f))
                                                                         Spacer(Modifier.height(4.dp))
@@ -1270,24 +1218,14 @@ fun EditorScreen(
                                                                 modifier = Modifier.fillMaxWidth().height(PageLayoutSpec.FOOTER_RESERVE_PT.dp),
                                                                 contentAlignment = Alignment.BottomStart,
                                                             ) {
-                                                                if (!hideHf && (pFtrText.isNotBlank() || pSetup.showPageNumbers)) {
-                                                                    val pgLabel = when (pSetup.pageNumberFormat) {
-                                                                        PageNumberFormat.SIMPLE -> "$pNum"
-                                                                        PageNumberFormat.PAGE_OF_N -> "$pNum / $totalPagesCount"
-                                                                        PageNumberFormat.ROMAN -> romanPageLabel(pNum)
-                                                                    }
+                                                                if (!hideHf && (pFtrText.isNotBlank() || (pSetup.showPageNumbers && !pSetup.pageNumberInHeader))) {
                                                                     Box(modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
                                                                         if (pFtrText.isNotBlank()) {
-                                                                            val ftrAlign = if (pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) Alignment.CenterEnd else Alignment.CenterStart
+                                                                            val ftrAlign = if (!pSetup.pageNumberInHeader && pSetup.pageNumberAlign == com.example.data.model.PageNumberAlign.LEFT) Alignment.CenterEnd else Alignment.CenterStart
                                                                             Text(pFtrText, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(ftrAlign))
                                                                         }
-                                                                        if (pSetup.showPageNumbers) {
-                                                                            val pgAlign = when (pSetup.pageNumberAlign) {
-                                                                                com.example.data.model.PageNumberAlign.LEFT -> Alignment.CenterStart
-                                                                                com.example.data.model.PageNumberAlign.CENTER -> Alignment.Center
-                                                                                com.example.data.model.PageNumberAlign.RIGHT -> Alignment.CenterEnd
-                                                                            }
-                                                                            Text(pgLabel, fontSize = 9.5.sp, maxLines = 1, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(pgAlign))
+                                                                        if (pSetup.showPageNumbers && !pSetup.pageNumberInHeader) {
+                                                                            Text(pgNumLabel, fontSize = 9.5.sp, maxLines = 1, color = pMuted.copy(alpha = 0.8f), modifier = Modifier.align(pgAlign))
                                                                         }
                                                                     }
                                                                 }
@@ -1339,7 +1277,7 @@ fun EditorScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                             modifier = Modifier.fillMaxSize().widthIn(max = 760.dp).align(Alignment.TopCenter),
                         ) {
-                            itemsIndexed(items = state.document.blocks, key = { _, b -> b.id }) { idx, block ->
+                            itemsIndexed(items = state.document.blocks, key = { _, b -> b.id }, contentType = { _, b -> b::class }) { idx, block ->
                                 val isAct = state.activeBlockId == block.id
                                 val selectBlk = { viewModel.onBlockFocused(block.id, TextRange.Zero) }
                                 when (block) {
@@ -1477,212 +1415,50 @@ fun EditorScreen(
                     }
                 }
 
-                if (selectedOverlay != null && state.viewMode != EditorViewMode.READING) {
-                    OverlayActionMiniBar(
-                        item = selectedOverlay,
-                        onUpdate = viewModel::updateOverlay,
-                        onDuplicate = { viewModel.duplicateOverlay(selectedOverlay.id) },
-                        onBringForward = { viewModel.bringOverlayForward(selectedOverlay.id) },
-                        onSendBack = { viewModel.sendOverlayBack(selectedOverlay.id) },
-                        onCenter = { viewModel.centerOverlay(selectedOverlay.id) },
-                        onNudge = { dx, dy -> viewModel.nudgeOverlay(selectedOverlay.id, dx, dy) },
-                        onDelete = { viewModel.deleteOverlay(selectedOverlay.id) },
-                        onClose = { viewModel.selectOverlay(null) },
-                        onCrop = if (selectedOverlay.kind == com.example.data.model.OverlayKind.IMAGE && selectedOverlay.fileName != null) {
-                            { cropOverlayTarget = selectedOverlay }
-                        } else null,
-                        onEditEquationOverlay = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
-                            { showEquationOverlayEditor = selectedOverlay }
-                        } else null,
-                        onPinEquationToFlow = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
-                            { viewModel.pinEquationOverlayToFlow(selectedOverlay.id) }
-                        } else null,
-                        onAutoFitEquation = if (selectedOverlay.kind == com.example.data.model.OverlayKind.EQUATION) {
-                            { viewModel.autoFitEquationOverlay(selectedOverlay.id) }
-                        } else null,
-                        onAlignToPage = { mode -> viewModel.alignOverlayToPage(selectedOverlay.id, mode) },
-                        hasCopiedOverlayStyle = state.copiedOverlayStyle != null,
-                        onCopyStyle = { viewModel.copyOverlayStyle(selectedOverlay) },
-                        onPasteStyle = { viewModel.pasteOverlayStyle(selectedOverlay.id) },
-                        onOpenStrokePalette = { paletteDialogMode = "STROKE" },
-                        onOpenFillPalette = { paletteDialogMode = "FILL" },
-                        modifier = Modifier.testTag("overlay_action_mini_bar"),
-                    )
-                } else if (selectedInlineImage != null && state.viewMode != EditorViewMode.READING) {
-                    InlineImageActionPanel(
-                        block = selectedInlineImage,
-                        onWidthChange = { viewModel.updateImageWidth(selectedInlineImage.id, it) },
-                        onCaptionChange = { viewModel.updateImageCaption(selectedInlineImage.id, it) },
-                        onAlignChange = { viewModel.updateImageAlign(selectedInlineImage.id, it) },
-                        onFilterChange = { viewModel.updateImageFilter(selectedInlineImage.id, it) },
-                        onRotate90 = { viewModel.rotateImage90(selectedInlineImage.id) },
-                        onToggleBorder = { viewModel.toggleImageBorder(selectedInlineImage.id) },
-                        onFrameStyleChange = { fs -> viewModel.setImageFrameStyle(selectedInlineImage.id, fs) },
-                        onToggleAutoFigure = { viewModel.toggleImageAutoFigure(selectedInlineImage.id) },
-                        onFloatAsOverlay = { viewModel.convertImageBlockToOverlay(selectedInlineImage.id) },
-                        onCrop = { cropBlockTarget = selectedInlineImage },
-                        onDelete = { viewModel.deleteBlock(selectedInlineImage.id) },
-                        onClose = viewModel::clearActiveBlock,
-                        onMaskChange = { ms -> viewModel.setImageMaskShape(selectedInlineImage.id, ms) },
-                        onResetOffset = { viewModel.updateImageTransform(selectedInlineImage.id, 0f, 0f, selectedInlineImage.widthFraction) },
-                        modifier = Modifier.testTag("inline_image_action_panel"),
-                    )
-                } else if (selectedInlineEquation != null && state.viewMode != EditorViewMode.READING) {
-                    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
-                    EquationActionPanel(
-                        block = selectedInlineEquation,
-                        onUpdate = viewModel::updateEquationBlock,
-                        onEditLatex = { showEquationEditor = selectedInlineEquation },
-                        onFloatOnPage = { viewModel.floatEquationBlock(selectedInlineEquation.id) },
-                        onDuplicate = { viewModel.duplicateEquation(selectedInlineEquation.id) },
-                        onCopyLatex = { clip.setText(androidx.compose.ui.text.AnnotatedString(selectedInlineEquation.formula)) },
-                        onCopyUnicode = { clip.setText(androidx.compose.ui.text.AnnotatedString(latexToUnicodePlain(selectedInlineEquation.formula))) },
-                        onExportPng = {
-                            viewModel.exportEquationPng(selectedInlineEquation) { file ->
-                                runCatching {
-                                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "image/png"
-                                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(android.content.Intent.createChooser(intent, "Share Equation PNG"))
-                                }
-                            }
-                        },
-                        onDelete = { viewModel.deleteBlock(selectedInlineEquation.id) },
-                        onClose = viewModel::clearActiveBlock,
-                        isPinnedFormula = state.pinnedFormulas.contains(selectedInlineEquation.formula.trim()),
-                        onTogglePinFormula = { viewModel.togglePinFormula(selectedInlineEquation.formula) },
-                        onOpenInkPalette = { paletteDialogMode = "EQ_INK" },
-                        onApplyStyleToAll = viewModel::applyEquationStyleToAll,
-                        modifier = Modifier.testTag("equation_action_panel"),
-                    )
-                } else if (selectedInlineTable != null && state.viewMode != EditorViewMode.READING) {
-                    TableQuickBar(
-                        block = selectedInlineTable,
-                        onAddRow = { viewModel.addTableRow(selectedInlineTable.id) },
-                        onAddCol = { viewModel.addTableColumn(selectedInlineTable.id) },
-                        onMergeCells = { viewModel.tableMergeLastDataRow(selectedInlineTable.id) },
-                        onUnmergeAll = { viewModel.tableUnmergeAllRows(selectedInlineTable.id) },
-                        onRowHeightChange = { h -> viewModel.tableSetRowHeight(selectedInlineTable.id, h) },
-                        onBorderWidthChange = { w -> viewModel.tableSetBorderWidth(selectedInlineTable.id, w) },
-                        onToggleZebra = { viewModel.tableToggleZebra(selectedInlineTable.id) },
-                        onCycleStyle = { viewModel.cycleTableStyle(selectedInlineTable.id) },
-                        onSortCol = { viewModel.sortTable(selectedInlineTable.id, 0, true) },
-                        onInsertFormula = { fn -> viewModel.tableInsertFormulaIntoLastRow(selectedInlineTable.id, fn) },
-                        onDeleteTable = { viewModel.deleteBlock(selectedInlineTable.id) },
-                        onClose = viewModel::clearActiveBlock,
-                        modifier = Modifier.testTag("table_quick_bar"),
-                    )
-                }
+                EditorSelectionActionBars(
+                    state = state,
+                    viewModel = viewModel,
+                    context = context,
+                    selectedOverlay = selectedOverlay,
+                    selectedInlineImage = selectedInlineImage,
+                    selectedInlineEquation = selectedInlineEquation,
+                    selectedInlineTable = selectedInlineTable,
+                    onCropOverlay = { cropOverlayTarget = it },
+                    onEditEquationOverlay = { showEquationOverlayEditor = it },
+                    onOpenStrokePalette = { paletteDialogMode = "STROKE" },
+                    onOpenFillPalette = { paletteDialogMode = "FILL" },
+                    onCropImageBlock = { cropBlockTarget = it },
+                    onEditEquationBlock = { showEquationEditor = it },
+                    onOpenEquationInkPalette = { paletteDialogMode = "EQ_INK" },
+                )
 
                 // Quick Undo / Redo / Page-Jump / Zoom Floating Pill (unified real page count!)
                 if (!state.ribbonExpanded && selectedOverlay == null && selectedInlineImage == null && selectedInlineEquation == null && selectedInlineTable == null && state.viewMode != EditorViewMode.READING) {
                     val totalPages = unifiedTotalPages
                     val curPage = (clampedActivePageIdx + 1).coerceIn(1, totalPages)
-                    if (totalPages > 3) {
-                        androidx.compose.material3.Slider(
-                            value = curPage.toFloat(),
-                            onValueChange = { v -> viewModel.jumpToPageNumber(v.toInt().coerceIn(1, totalPages), pageSlices) },
-                            valueRange = 1f..totalPages.toFloat(),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                        tonalElevation = 3.dp,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 4.dp),
-                        ) {
-                            IconButton(onClick = viewModel::undo, enabled = state.canUndo) {
-                                Icon(Icons.AutoMirrored.Outlined.Undo, s.undo, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = viewModel::redo, enabled = state.canRedo) {
-                                Icon(Icons.AutoMirrored.Outlined.Redo, s.redo, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(
-                                onClick = { viewModel.jumpToPageNumber((curPage - 1).coerceAtLeast(1), pageSlices) },
-                                enabled = curPage > 1,
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Prev page", modifier = Modifier.size(18.dp))
-                            }
-                            Text(
-                                text = "$curPage/$totalPages",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = if (showThumbnailStrip || state.singlePageMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showJumpToPageDialog = true }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    .testTag("floating_page_counter"),
-                            )
-                            IconButton(
-                                onClick = { viewModel.jumpToPageNumber((curPage + 1).coerceAtMost(totalPages), pageSlices) },
-                                enabled = curPage < totalPages,
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next page", modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(
-                                onClick = { viewModel.addBlankPageAfter(clampedActivePageIdx, pageSlices) },
-                                modifier = Modifier.testTag("floating_add_page_btn"),
-                            ) {
-                                Icon(Icons.Outlined.NoteAdd, "Add Blank Page", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(
-                                onClick = viewModel::toggleFreeTextMode,
-                                modifier = Modifier.testTag("floating_free_text_btn"),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Title,
-                                    "Type anywhere",
-                                    tint = if (state.freeTextMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            if (isPdfMode || state.viewMode == EditorViewMode.PRINT) {
-                                IconButton(
-                                    onClick = viewModel::toggleSinglePageMode,
-                                    modifier = Modifier.testTag("toggle_single_page_mode"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.singlePageMode) Icons.Outlined.CropPortrait else Icons.Outlined.FilterNone,
-                                        contentDescription = if (state.singlePageMode) "Single page mode" else "Continuous mode",
-                                        tint = if (state.singlePageMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
-                            }
-                            TextButton(onClick = viewModel::toggleEquationMode) {
-                                Text(
-                                    text = "∑",
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontWeight = if (state.equationModeEnabled) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (state.equationModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { viewModel.setZoom(if (state.zoomPercent != 1f) 1f else 1.25f) }) {
-                                Text(
-                                    text = "${(state.zoomPercent * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
+                    EditorFloatingPill(
+                        curPage = curPage,
+                        totalPages = totalPages,
+                        canUndo = state.canUndo,
+                        canRedo = state.canRedo,
+                        freeTextMode = state.freeTextMode,
+                        singlePageMode = state.singlePageMode,
+                        showSingleToggle = isPdfMode || state.viewMode == EditorViewMode.PRINT,
+                        equationModeEnabled = state.equationModeEnabled,
+                        zoomPercent = state.zoomPercent,
+                        pageHighlighted = showThumbnailStrip || state.singlePageMode,
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onPrevPage = { viewModel.jumpToPageNumber((curPage - 1).coerceAtLeast(1), pageSlices) },
+                        onNextPage = { viewModel.jumpToPageNumber((curPage + 1).coerceAtMost(totalPages), pageSlices) },
+                        onOpenJumpDialog = { showJumpToPageDialog = true },
+                        onAddPageAtEnd = { viewModel.addBlankPageAfter(pageSlices.lastIndex, pageSlices) },
+                        onDeleteCurrentPage = { viewModel.deletePage(clampedActivePageIdx, pageSlices) },
+                        onToggleFreeText = viewModel::toggleFreeTextMode,
+                        onToggleSinglePage = viewModel::toggleSinglePageMode,
+                        onToggleEquationMode = viewModel::toggleEquationMode,
+                        onCycleZoom = { viewModel.setZoom(if (state.zoomPercent != 1f) 1f else 1.25f) },
+                    )
                 }
 
                 // Bottom Quick Bar & Elastic 6-Tab Ribbon
@@ -1699,9 +1475,7 @@ fun EditorScreen(
                         onOpenChart = { showNewChart = true },
                         onOpenDiagram = { showNewDiagram = true },
                         onOpenEquation = { showNewEquation = true },
-                        onOpenQr = { showQr = true },
                         onOpenCover = { showNewCover = true },
-                        onOpenCitations = { showCitations = true },
                         onOpenFootnotes = { showFootnotes = true },
                         onOpenSnippets = { showSnippets = true },
                         onOpenClipboard = { showClipboard = true },
@@ -1715,17 +1489,11 @@ fun EditorScreen(
                         onOpenOutline = { showOutline = true },
                         onOpenLayers = { showLayers = true },
                         onStartDictation = ::startDictation,
-                        onOpenInsertStudio = { showInsertStudio = true },
                         onOpenThemes = { showThemes = true },
                         onOpenWatermark = { showWatermark = true },
-                        onOpenDocProperties = { showDocProperties = true },
                         onOpenGoTo = { showGoTo = true },
                         onOpenParaTools = { showParaTools = true },
-                        onOpenInspect = { showInspect = true },
                         onOpenReviewingPane = { showReviewingPane = true },
-                        onOpenCombineDocs = { showCombineDocs = true },
-                        onOpenMailMerge = { showMailMerge = true },
-                        onOpenEnvelopes = { showEnvelopes = true },
                         onOpenImmersiveReader = { showImmersiveReader = true },
                         onExportGalleryBatch = { viewModel.exportPagesToGallery(asJpg = false) },
                         onOpenQuickTools = { showQuickTools = true },
@@ -1735,7 +1503,8 @@ fun EditorScreen(
                         onExportInkPng = { inkPngExportLauncher.launch("${state.document.title.ifBlank { "drawing" }}_ink_p${state.activePdfPageIndex + 1}.png") },
                         onOpenInkColorPalette = { paletteDialogMode = "PEN" },
                         onRepairAiMath = viewModel::repairAiMathInDocument,
-                        onAddBlankPage = { viewModel.addBlankPageAfter(clampedActivePageIdx, pageSlices) },
+                        onAddBlankPage = { viewModel.addBlankPageAfter(pageSlices.lastIndex, pageSlices) },
+                        onOpenPageDesign = { designEditPageIndex = clampedActivePageIdx },
                     )
                 } else {
                     Surface(color = extraColors.chromeSurface, modifier = Modifier.fillMaxWidth()) {
@@ -1838,42 +1607,14 @@ fun EditorScreen(
         )
     }
     showEquationOverlayEditor?.let { ov ->
-        EquationStudioDialog(
-            initial = null,
-            initialFormulaOverride = ov.text,
+        EquationOverlayEditorDialogHost(
+            overlay = ov,
             onDismiss = { showEquationOverlayEditor = null },
-            onSave = { eq ->
-                val fill = when (eq.boxStyle) {
-                    com.example.data.model.EquationBoxStyle.SOFT_CARD -> 0x102B579A
-                    com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT -> 0x1C2B579A
-                    com.example.data.model.EquationBoxStyle.DARK_NOTE -> 0xFF101319.toInt()
-                    com.example.data.model.EquationBoxStyle.SEPIA_BOOK -> 0xFFF8F1E1.toInt()
-                    else -> 0x00000000
-                }
-                val sw = when (eq.boxStyle) {
-                    com.example.data.model.EquationBoxStyle.THIN_BORDER,
-                    com.example.data.model.EquationBoxStyle.HIGHLIGHT_TINT,
-                    com.example.data.model.EquationBoxStyle.DARK_NOTE,
-                    com.example.data.model.EquationBoxStyle.SEPIA_BOOK -> 1f
-                    else -> 0f
-                }
-                val nextInk = com.example.ui.editor.resolveEquationInkColor(eq.boxStyle, eq.variant, eq.inkColorArgb ?: ov.textColorArgb)
-                viewModel.updateOverlay(
-                    ov.copy(
-                        text = eq.formula,
-                        textColorArgb = nextInk,
-                        fillArgb = fill,
-                        strokeWidthDp = sw,
-                        equationVariant = eq.variant,
-                    )
-                )
-            },
+            onSaveOverlay = viewModel::updateOverlay,
         )
     }
-    if (showQr) QrBarcodeDialog({ showQr = false }, viewModel::insertQrBarcode)
     if (showNewCover) CoverPageDialog(null, { showNewCover = false }, viewModel::insertCoverPage)
     showCoverEditor?.let { cv -> CoverPageDialog(cv, { showCoverEditor = null }) { st, ti, sub, au, d -> viewModel.updateCoverPage(cv.id, st, ti, sub, au, d) } }
-    if (showCitations) CitationsDialog(citations, viewModel::saveCitation, viewModel::deleteCitation, viewModel::insertInlineCitation, viewModel::insertBibliography) { showCitations = false }
     if (showFootnotes) FootnotesBookmarksDialog(state.document.footnotes, state.document.bookmarks, viewModel::addFootnote, viewModel::deleteFootnote, viewModel::addBookmark, viewModel::deleteBookmark, viewModel::jumpToBlock) { showFootnotes = false }
     if (showSnippets) SnippetsDialog(snippets, viewModel::saveSnippet, viewModel::deleteSnippet, viewModel::insertRawText) { showSnippets = false }
     if (showClipboard) ClipboardHistoryDialog(state.clipboardHistory, viewModel::insertRawText, viewModel::clearClipboardHistory) { showClipboard = false }
@@ -1898,23 +1639,6 @@ fun EditorScreen(
             )
         }
     }
-    if (showInsertStudio) WordInsertStudioDialog(
-        docBlocks = state.document.blocks,
-        onAddBlankPage = { viewModel.addBlankPageAfter(clampedActivePageIdx, pageSlices) },
-        onInsertPageBreak = viewModel::insertPageBreak,
-        onInsertSectionBreak = viewModel::insertSectionBreak,
-        onInsertWordArtInline = viewModel::insertWordArtInline,
-        onInsertWordArtOverlay = viewModel::insertWordArtOverlay,
-        onInsertCalloutCard = viewModel::insertCalloutCard,
-        onInsertStickerOverlay = viewModel::insertStickerOverlay,
-        onInsertReadyBlock = viewModel::insertReadyBlock,
-        onInsertFormField = viewModel::insertFormField,
-        onInsertMcq = viewModel::insertMcq,
-        onInsertCrossRef = viewModel::insertCrossRef,
-        onInsertIndexBlock = viewModel::insertIndexBlock,
-        onInsertAutoField = viewModel::insertAutoField,
-        onDismiss = { showInsertStudio = false },
-    )
     if (showThemes) DocumentThemesDialog(
         activeThemeId = setup.themeId,
         onApplyTheme = viewModel::applyDocumentTheme,
@@ -1924,14 +1648,6 @@ fun EditorScreen(
         pageSetup = setup,
         onApply = viewModel::updateWatermark,
         onDismiss = { showWatermark = false },
-    )
-    if (showDocProperties) DocumentPropertiesDialog(
-        title = state.document.title,
-        metadata = state.document.metadata,
-        wordCount = state.stats.words,
-        pageCount = unifiedTotalPages,
-        onSave = viewModel::updateDocumentMetadata,
-        onDismiss = { showDocProperties = false },
     )
     if (showCustomLayout) CustomMarginsBorderDialog(setup, { next -> viewModel.updatePageSetup { next } }) { showCustomLayout = false }
     if (showStats) StatsReviewDialog(state.stats, state.document.wordGoal, state.proofIssues, viewModel::setWordGoal, viewModel::jumpToBlock) { showStats = false }
@@ -1972,11 +1688,6 @@ fun EditorScreen(
         onPastePlainText = viewModel::pastePlainTextFromClipboard,
         onDismiss = { showParaTools = false },
     )
-    if (showInspect) InspectDocumentDialog(
-        doc = state.document,
-        onClean = viewModel::inspectAndCleanDocument,
-        onDismiss = { showInspect = false },
-    )
     if (showReviewingPane) ReviewingAndAccessibilityDialog(
         doc = state.document,
         stats = state.stats,
@@ -1986,72 +1697,24 @@ fun EditorScreen(
         onToggleResolveComment = viewModel::toggleCommentResolved,
         onDismiss = { showReviewingPane = false },
     )
-    if (showCombineDocs) CombineDocumentsDialog(
-        currentDocId = state.document.id,
-        documents = allDocuments,
-        onCombine = viewModel::combineWithDocument,
-        onDismiss = { showCombineDocs = false },
-    )
-    if (showMailMerge) MailMergeLiteDialog(
-        doc = state.document,
-        onInsertToken = { token -> viewModel.insertRawText(token) },
-        onExportMergedPdf = viewModel::exportMailMergedPdf,
-        onDismiss = { showMailMerge = false },
-    )
-    if (showEnvelopes) EnvelopesAndLabelsDialog(
-        onApplyEnvelope = viewModel::applyEnvelopeLayout,
-        onInsertLabelSheet = viewModel::insertLabelGrid,
-        onDismiss = { showEnvelopes = false },
-    )
     if (showImmersiveReader) ImmersiveReaderDialog(
         doc = state.document,
         onDismiss = { showImmersiveReader = false },
     )
     if (showJumpToPageDialog) {
-        var pageInput by remember(clampedActivePageIdx) { mutableStateOf("${clampedActivePageIdx + 1}") }
-        AlertDialog(
-            onDismissRequest = { showJumpToPageDialog = false },
-            title = { Text("Go to Page (1–$unifiedTotalPages)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = pageInput,
-                        onValueChange = { raw -> pageInput = raw.filter { it.isDigit() } },
-                        label = { Text("Page number") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth().testTag("jump_page_number_input"),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = state.singlePageMode,
-                            onClick = { viewModel.toggleSinglePageMode() },
-                            label = { Text(if (state.singlePageMode) "Single Page ✓" else "Single Page", fontSize = 12.sp) },
-                        )
-                        if (!isPdfMode && state.viewMode == EditorViewMode.PRINT) {
-                            FilterChip(
-                                selected = showThumbnailStrip,
-                                onClick = { showThumbnailStrip = !showThumbnailStrip },
-                                label = { Text("Pages Strip", fontSize = 12.sp) },
-                            )
-                        }
-                    }
-                }
+        JumpToPageDialogHost(
+            clampedActivePageIdx = clampedActivePageIdx,
+            unifiedTotalPages = unifiedTotalPages,
+            singlePageMode = state.singlePageMode,
+            showThumbnailStrip = showThumbnailStrip,
+            showStripToggle = !isPdfMode && state.viewMode == EditorViewMode.PRINT,
+            onToggleSinglePage = { viewModel.toggleSinglePageMode() },
+            onToggleStrip = { showThumbnailStrip = !showThumbnailStrip },
+            onJump = { n ->
+                if (isPdfMode) viewModel.setActivePdfPageIndex(n - 1)
+                viewModel.jumpToPageNumber(n, pageSlices)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val n = (pageInput.toIntOrNull() ?: (clampedActivePageIdx + 1)).coerceIn(1, unifiedTotalPages)
-                        if (isPdfMode) viewModel.setActivePdfPageIndex(n - 1)
-                        viewModel.jumpToPageNumber(n, pageSlices)
-                        showJumpToPageDialog = false
-                    },
-                    modifier = Modifier.testTag("jump_page_confirm_button"),
-                ) { Text("Jump") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJumpToPageDialog = false }) { Text(s.cancel) }
-            },
+            onDismiss = { showJumpToPageDialog = false },
         )
     }
 

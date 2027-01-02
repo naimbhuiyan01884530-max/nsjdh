@@ -224,8 +224,10 @@ object RichTextHelper {
         if (textLength <= 0) return emptyList()
         val start = minOf(range.start, range.end).coerceIn(0, textLength)
         val end = maxOf(range.start, range.end).coerceIn(0, textLength)
-        val effStart = if (start == end) 0 else start
-        val effEnd = if (start == end) textLength else end
+        // Strict MS Word behavior: collapsed selection never blasts style across the whole paragraph
+        if (start == end) return spans
+        val effStart = start
+        val effEnd = end
 
         val points = sortedSetOf(0, textLength, effStart, effEnd)
         for (s in spans) {

@@ -148,9 +148,14 @@ enum class StationeryStyle(val label: String) {
 enum class TableStylePreset(val label: String) {
     CLASSIC("Classic"),
     BLUE_HEADER("Blue"),
-    MINIMAL("Minimal"),
-    STRIPED("Striped"),
+    EMERALD_HEADER("Emerald"),
+    CRIMSON_ACCENT("Crimson"),
+    AMBER_LEDGER("Amber"),
     DARK_SLATE("Slate"),
+    STRIPED("Striped"),
+    BOOKTABS("Booktabs"),
+    PLAIN_GRID("Plain"),
+    MINIMAL("Minimal"),
 }
 
 enum class DividerStyle {
@@ -283,6 +288,7 @@ enum class TableBorderStyle(val label: String) {
     FULL_GRID("Grid"),
     HORIZONTAL("Lines"),
     OUTER_BOX("Outer"),
+    BOOKTABS("Booktabs"),
     MINIMAL("Minimal"),
     NONE("None"),
 }
@@ -327,9 +333,51 @@ enum class ImageFilterMode(val label: String) {
 }
 
 enum class PageNumberFormat(val label: String) {
-    SIMPLE("1"),
+    SIMPLE("1, 2, 3, ..."),
     PAGE_OF_N("1 / N"),
-    ROMAN("i, ii"),
+    ROMAN("i, ii, iii, ..."),
+    UPPER_ROMAN("I, II, III, ..."),
+    ALPHA("a, b, c, ..."),
+    UPPER_ALPHA("A, B, C, ..."),
+}
+
+fun formatPageNumberLabel(
+    pageNum1Based: Int,
+    totalPages: Int,
+    format: PageNumberFormat,
+    startAt: Int = 1,
+): String {
+    val displayNum = (pageNum1Based - 1 + startAt.coerceAtLeast(1)).coerceAtLeast(1)
+    val displayTotal = (totalPages - 1 + startAt.coerceAtLeast(1)).coerceAtLeast(displayNum)
+    return when (format) {
+        PageNumberFormat.SIMPLE -> "$displayNum"
+        PageNumberFormat.PAGE_OF_N -> "$displayNum / $displayTotal"
+        PageNumberFormat.ROMAN -> intToRomanStr(displayNum).lowercase()
+        PageNumberFormat.UPPER_ROMAN -> intToRomanStr(displayNum)
+        PageNumberFormat.ALPHA -> intToAlphaStr(displayNum).lowercase()
+        PageNumberFormat.UPPER_ALPHA -> intToAlphaStr(displayNum)
+    }
+}
+
+private fun intToRomanStr(n: Int): String {
+    val map = listOf(1000 to "M", 900 to "CM", 500 to "D", 400 to "CD", 100 to "C", 90 to "XC", 50 to "L", 40 to "XL", 10 to "X", 9 to "IX", 5 to "V", 4 to "IV", 1 to "I")
+    var num = n.coerceAtLeast(1)
+    val sb = StringBuilder()
+    for ((v, s) in map) {
+        while (num >= v) { sb.append(s); num -= v }
+    }
+    return sb.toString()
+}
+
+private fun intToAlphaStr(n: Int): String {
+    var num = n.coerceAtLeast(1)
+    val sb = StringBuilder()
+    while (num > 0) {
+        val rem = (num - 1) % 26
+        sb.insert(0, ('A' + rem))
+        num = (num - 1) / 26
+    }
+    return sb.toString()
 }
 
 data class InlineStyle(
@@ -477,6 +525,10 @@ sealed class DocBlock {
         val repeatHeaderRow: Boolean = true,
         val rowHeightDp: Float = 0f,
         val borderWidthPt: Float = 0.8f,
+        val bandedRows: Boolean = false,
+        val bandedColumns: Boolean = false,
+        val highlightFirstCol: Boolean = false,
+        val hasTotalRow: Boolean = false,
     ) : DocBlock()
 
     data class Image(
@@ -666,11 +718,16 @@ data class PageSetup(
     val showPageNumbers: Boolean = true,
     val pageNumberFormat: PageNumberFormat = PageNumberFormat.SIMPLE,
     val pageNumberAlign: PageNumberAlign = PageNumberAlign.RIGHT,
+    val pageNumberStartAt: Int = 1,
+    val pageNumberInHeader: Boolean = false,
     val watermarkText: String = "",
     val watermarkOpacity: Float = 0.08f,
     val watermarkAngleDeg: Float = -35f,
     val watermarkColorArgb: Int = 0xFF2B579A.toInt(),
     val watermarkScale: Float = 1.0f,
+    val watermarkFontFamily: String = "Inter",
+    val watermarkImageFileName: String? = null,
+    val watermarkWashout: Boolean = true,
     val differentOddEvenHeaders: Boolean = false,
     val evenHeaderText: String = "",
     val evenFooterText: String = "",
@@ -682,6 +739,9 @@ data class PageSetup(
     val showFormattingMarks: Boolean = false,
     val twoColumnHint: Boolean = false,
     val snapEnabled: Boolean = true,
+    val gutterPt: Float = 0f,
+    val gutterPosition: String = "LEFT",
+    val hyphenationEnabled: Boolean = false,
     val pageDesignOverrides: Map<Int, PageDesignOverride> = emptyMap(),
 ) {
     fun effectiveForPage(pageIndex: Int): PageSetup {
@@ -705,11 +765,15 @@ data class PageSetup(
         if (differentOddEvenHeaders && pageNumber1Based % 2 == 0) evenFooterText.ifBlank { footerText }
         else footerText
 
-    fun effLeftPtForPage(pageNumber1Based: Int): Float =
-        if (mirrorMargins && pageNumber1Based % 2 == 0) effRightPt() else effLeftPt()
+    fun effLeftPtForPage(pageNumber1Based: Int): Float {
+        val base = if (mirrorMargins && pageNumber1Based % 2 == 0) effRightPt() else effLeftPt()
+        return if (gutterPosition == "LEFT" && mirrorMargins && pageNumber1Based % 2 == 0) base - gutterPt.coerceIn(0f, 72f) else base
+    }
 
-    fun effRightPtForPage(pageNumber1Based: Int): Float =
-        if (mirrorMargins && pageNumber1Based % 2 == 0) effLeftPt() else effRightPt()
+    fun effRightPtForPage(pageNumber1Based: Int): Float {
+        val base = if (mirrorMargins && pageNumber1Based % 2 == 0) effLeftPt() else effRightPt()
+        return if (gutterPosition == "LEFT" && mirrorMargins && pageNumber1Based % 2 == 0) base + gutterPt.coerceIn(0f, 72f) else base
+    }
 
     fun effWidthPt(): Int {
         val base = if (useCustomSize) customWidthPt.coerceIn(280, 1200) else pageSize.widthPt
@@ -721,10 +785,16 @@ data class PageSetup(
         val other = if (useCustomSize) customHeightPt.coerceIn(320, 1600) else pageSize.heightPt
         return if (orientation == PageOrientation.LANDSCAPE) base else other
     }
-    fun effTopPt(): Float = if (useCustomMargins) marginTopPt.coerceIn(14f, 144f) else margins.pt
-    fun effBottomPt(): Float = if (useCustomMargins) marginBottomPt.coerceIn(14f, 144f) else margins.pt
-    fun effLeftPt(): Float = if (useCustomMargins) marginLeftPt.coerceIn(14f, 144f) else margins.pt
-    fun effRightPt(): Float = if (useCustomMargins) marginRightPt.coerceIn(14f, 144f) else margins.pt
+    fun effTopPt(): Float {
+        val base = if (useCustomMargins) marginTopPt.coerceIn(14f, 180f) else margins.pt
+        return base + if (gutterPosition == "TOP") gutterPt.coerceIn(0f, 72f) else 0f
+    }
+    fun effBottomPt(): Float = if (useCustomMargins) marginBottomPt.coerceIn(14f, 180f) else margins.pt
+    fun effLeftPt(): Float {
+        val base = if (useCustomMargins) marginLeftPt.coerceIn(14f, 180f) else margins.pt
+        return base + if (gutterPosition == "LEFT") gutterPt.coerceIn(0f, 72f) else 0f
+    }
+    fun effRightPt(): Float = if (useCustomMargins) marginRightPt.coerceIn(14f, 180f) else margins.pt
 }
 
 data class DocComment(
@@ -799,16 +869,5 @@ data class DiffLine(
 enum class DiffKind { SAME, ADDED, REMOVED }
 
 enum class TemplateKind(val title: String) {
-    BLANK("Blank"),
-    LETTER("Letter"),
-    RESUME("Resume"),
-    MEETING_NOTES("Meeting"),
-    REPORT("Report"),
-    INVOICE("Invoice"),
-    ESSAY("Essay"),
-    CHECKLIST("Checklist"),
-    CONTRACT("Contract"),
-    LESSON_PLAN("Lesson"),
-    RESEARCH_PAPER("Research"),
-    CERTIFICATE("Certificate"),
+    BLANK("Blank Page"),
 }

@@ -1,9 +1,12 @@
 package com.example.ui.editor
 
 import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,8 +58,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -68,17 +74,11 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val PaletteGridRows: List<List<Int>> = listOf(
-    listOf(0xFF000000, 0xFF1F242D, 0xFF4B5563, 0xFF6B7280, 0xFF9CA3AF, 0xFFD1D5DB, 0xFFE5E7EB, 0xFFFFFFFF).map { it.toInt() },
-    listOf(0xFF7F1D1D, 0xFF991B1B, 0xFFDC2626, 0xFFEF4444, 0xFFF87171, 0xFFFCA5A5, 0xFFFEE2E2, 0xFF9E3B3B).map { it.toInt() },
-    listOf(0xFF7C2D12, 0xFF9A3412, 0xFFEA580C, 0xFFF97316, 0xFFFB923C, 0xFFFDBA74, 0xFFFFEDD5, 0xFFE67E22).map { it.toInt() },
-    listOf(0xFF713F12, 0xFF854D0E, 0xFFCA8A04, 0xFFEAB308, 0xFFFACC15, 0xFFFDE047, 0xFFFEF9C3, 0xFFF2C94C).map { it.toInt() },
-    listOf(0xFF14532D, 0xFF166534, 0xFF16A34A, 0xFF22C55E, 0xFF4ADE80, 0xFF86EFAC, 0xFFDCFCE7, 0xFF2E6B47).map { it.toInt() },
-    listOf(0xFF134E4A, 0xFF115E59, 0xFF0D9488, 0xFF14B8A6, 0xFF2DD4BF, 0xFF5EEAD4, 0xFFCCFBF1, 0xFF0F766E).map { it.toInt() },
-    listOf(0xFF1E3A8A, 0xFF2B579A, 0xFF2563EB, 0xFF3B82F6, 0xFF60A5FA, 0xFF93C5FD, 0xFFDBEAFE, 0xFF0EA5E9).map { it.toInt() },
-    listOf(0xFF312E81, 0xFF4338CA, 0xFF4F46E5, 0xFF6366F1, 0xFF818CF8, 0xFFA5B4FC, 0xFFE0E7FF, 0xFF7B4DA0).map { it.toInt() },
-    listOf(0xFF701A75, 0xFF86198F, 0xFFC026D3, 0xFFD946EF, 0xFFE879F9, 0xFFF0ABFC, 0xFFFAE8FF, 0xFFEC4899).map { it.toInt() },
-)
+private val QuickPresetSwatches: List<Int> = listOf(
+    0xFF000000, 0xFF1F242D, 0xFF6B7280, 0xFFFFFFFF,
+    0xFFDC2626, 0xFFEA580C, 0xFFEAB308, 0xFF16A34A,
+    0xFF0D9488, 0xFF2B579A, 0xFF2563EB, 0xFF7B4DA0, 0xFFEC4899,
+).map { it.toInt() }
 
 /**
  * Full Color Palette + HSV sliders + Hex code (#RRGGBB) picker + independent 0%-100% opacity slider.
@@ -198,97 +198,142 @@ fun FullColorPaletteDialog(
                     )
                 }
 
-                // Curated multi-shade palette grid
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    PaletteGridRows.forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            row.forEach { c ->
-                                val isSel = (currentRgb and 0xFFFFFF) == (c and 0xFFFFFF)
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(c))
-                                        .border(
-                                            width = if (isSel) 2.5.dp else 0.7.dp,
-                                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = RoundedCornerShape(6.dp),
-                                        )
-                                        .clickable { selectPreset(c) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (isSel) {
-                                        val lum = (0.299 * AndroidColor.red(c) + 0.587 * AndroidColor.green(c) + 0.114 * AndroidColor.blue(c))
-                                        Icon(
-                                            Icons.Outlined.Check,
-                                            contentDescription = "Selected",
-                                            tint = if (lum > 140) Color.Black else Color.White,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-                // Hue Rainbow Bar + Slider
-                Text("Hue (${hue.roundToInt()}°)", style = MaterialTheme.typography.labelSmall)
+                // Interactive 2D HSV Saturation-Value Square Canvas (drag anywhere to select live)
+                val pureHueColor = remember(hue) { Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
-                            ),
-                        ),
-                )
-                Slider(
-                    value = hue,
-                    onValueChange = {
-                        hue = it
-                        val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
-                        hexInput = String.format("#%06X", rgb and 0xFFFFFF)
-                        hexError = false
-                    },
-                    valueRange = 0f..360f,
-                )
-
-                // Saturation & Brightness sliders
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Sat ${(sat * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = sat,
-                            onValueChange = {
-                                sat = it
+                        .height(176.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                sat = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                value = 1f - (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                 val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
                                 hexInput = String.format("#%06X", rgb and 0xFFFFFF)
-                            },
-                            valueRange = 0f..1f,
+                                hexError = false
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                val pos = change.position
+                                sat = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                value = 1f - (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                hexInput = String.format("#%06X", rgb and 0xFFFFFF)
+                                hexError = false
+                            }
+                        },
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(listOf(Color.White, pureHueColor)),
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)),
+                        )
+                        val cx = sat.coerceIn(0f, 1f) * size.width
+                        val cy = (1f - value.coerceIn(0f, 1f)) * size.height
+                        drawCircle(
+                            color = Color(currentRgb),
+                            radius = 9.dp.toPx(),
+                            center = Offset(cx, cy),
+                        )
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            radius = 10.dp.toPx(),
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 8.5.dp.toPx(),
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 2.dp.toPx()),
                         )
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text("Light ${(value * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = value,
-                            onValueChange = {
-                                value = it
+                }
+
+                // Interactive Hue Rainbow Bar (tap or drag directly)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                hue = ((pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)) * 360f
                                 val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
                                 hexInput = String.format("#%06X", rgb and 0xFFFFFF)
-                            },
-                            valueRange = 0f..1f,
+                                hexError = false
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                hue = ((change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)) * 360f
+                                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                hexInput = String.format("#%06X", rgb and 0xFFFFFF)
+                                hexError = false
+                            }
+                        },
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                            ),
                         )
+                        val hx = (hue / 360f).coerceIn(0f, 1f) * size.width
+                        drawCircle(
+                            color = Color.White,
+                            radius = (size.height / 2f) - 1.dp.toPx(),
+                            center = Offset(hx, size.height / 2f),
+                            style = Stroke(width = 2.5.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.45f),
+                            radius = (size.height / 2f),
+                            center = Offset(hx, size.height / 2f),
+                            style = Stroke(width = 1.dp.toPx()),
+                        )
+                    }
+                }
+
+                // Compact quick-pick dot strip
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QuickPresetSwatches.forEach { c ->
+                        val isSel = (currentRgb and 0xFFFFFF) == (c and 0xFFFFFF)
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(c))
+                                .border(
+                                    width = if (isSel) 2.5.dp else 0.8.dp,
+                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = CircleShape,
+                                )
+                                .clickable { selectPreset(c) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSel) {
+                                val lum = 0.299 * AndroidColor.red(c) + 0.587 * AndroidColor.green(c) + 0.114 * AndroidColor.blue(c)
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = "Selected",
+                                    tint = if (lum > 140) Color.Black else Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -478,11 +523,16 @@ fun OfflineCalculatorDialog(
             }
         },
         confirmButton = {
+            val evaluatedNow = if (expr.isBlank()) null else evaluateOfflineMathExpression(expr)
+            val validResult = evaluatedNow?.takeIf { it.isFinite() }?.let { fmt.format(it) }
             Button(
+                enabled = validResult != null,
                 onClick = {
-                    val out = if (preview != "…") preview else expr
-                    if (out.isNotBlank()) onInsertResult(out)
-                    onDismiss()
+                    val v = evaluateOfflineMathExpression(expr)
+                    if (v != null && v.isFinite()) {
+                        onInsertResult(fmt.format(v))
+                        onDismiss()
+                    }
                 },
             ) { Text("Insert Result") }
         },
